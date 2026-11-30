@@ -1,0 +1,318 @@
+package house.kino
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.*
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+
+const val VIMU = "net.gtvbox.videoplayer"
+
+sealed interface Screen {
+    data object Home : Screen
+    data class Servers(val first: Boolean = false) : Screen
+    data class Details(val g: Group) : Screen
+    data class Files(val g: Group, val v: Version) : Screen
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFFFB300))) {
+                Surface(Modifier.fillMaxSize(), colors = SurfaceDefaults.colors(containerColor = Color(0xFF0F1318), contentColor = Color(0xFFE6EDF5))) { App() }
+            }
+        }
+    }
+}
+
+fun play(ctx: android.content.Context, g: Group, v: Version, f: VFile) {
+    val i = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(streamUrl(v.hash, f)), "video/*")
+        .putExtra("forcename", f.name).putExtra("title", g.name)
+    val vimu = runCatching { ctx.packageManager.getPackageInfo(VIMU, 0) }.isSuccess
+    if (vimu) i.setPackage(VIMU)
+    try { ctx.startActivity(i) } catch (e: Exception) {
+        Toast.makeText(ctx, "Нет плеера: ${e.message}", Toast.LENGTH_LONG).show()
+    }
+}
+
+@Composable
+fun App() {
+    val ctx = LocalContext.current
+    var server by remember { mutableStateOf(Prefs.current(ctx).also { Prefs.apply(it) }) }
+    var groups by remember { mutableStateOf<List<Group>?>(null) }
+    var fromCache by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var stack by remember { mutableStateOf(listOf(if (server == null) Screen.Servers(first = true) else Screen.Home)) }
+    var reload by remember { mutableIntStateOf(0) }
+    var status by remember { mutableStateOf<Probe?>(null) }
+    val lastKey = remember { mutableStateOf<String?>(null) }
+
+    // Library: cached copy first (instant start, works offline), then the live list.
+    LaunchedEffect(server, reload) {
+        val s = server ?: return@LaunchedEffect
+        error = null
+        if (groups == null) Prefs.cache(ctx, s.url)?.let { c ->
+            runCatching { withContext(Dispatchers.Default) { parseGroups(c) } }.onSuccess { groups = it; fromCache = true }
+        }
+        runCatching { withContext(Dispatchers.IO) { loadListJson() } }
+            .onSuccess { j ->
+                Prefs.putCache(ctx, s.url, j)
+                groups = withContext(Dispatchers.Default) { parseGroups(j) }
+                fromCache = false
+            }
+            .onFailure { error = if (it is AuthException) "сервер просит логин и пароль" else (it.message ?: it.toString()) }
+    }
+    // Availability: ping /echo every 15 s; reload the library when the server comes back.
+    LaunchedEffect(server) {
+        val s = server ?: return@LaunchedEffect
+        status = null
+        while (true) {
+            val p = withContext(Dispatchers.IO) { probe(s.url, s.user, s.pass, 3000) }
+            val wasDown = status != null && status !is Probe.Ok
+            status = p
+            if (p is Probe.Ok && (wasDown || error != null)) reload++
+            delay(15000)
+        }
+    }
+    BackHandler(enabled = stack.size > 1) { stack = stack.dropLast(1) }
+    val openServers = { stack = stack + Screen.Servers() }
+
+    when (val s = stack.last()) {
+        is Screen.Servers -> ServersScreen(s.first, server) { chosen ->
+            if (chosen != server) { groups = null; lastKey.value = null; fromCache = false }
+            server = chosen
+            reload++
+            stack = listOf(Screen.Home)
+        }
+        Screen.Home -> when {
+            groups == null && error != null -> Offline(server, status, error!!, onRetry = { reload++ }, onServers = openServers)
+            groups == null -> Message("Загружаю…")
+            groups!!.isEmpty() -> Offline(server, status, "В TorrServer пока нет торрентов. Добавь их через веб-интерфейс сервера (${server?.url}) или другим клиентом.",
+                onRetry = { reload++ }, onServers = openServers)
+            else -> Home(groups!!, lastKey, server, status, if (error != null) "Нет связи с сервером — показан сохранённый список" else null, openServers) { g ->
+                lastKey.value = g.key
+                stack = stack + Screen.Details(g)
+            }
+        }
+        is Screen.Details -> Details(s.g) { v -> stack = stack + Screen.Files(s.g, v) }
+        is Screen.Files -> Files(s.g, s.v)
+    }
+}
+
+/** Server unreachable and nothing cached (or an empty library): explain and offer the way out. */
+@Composable
+fun Offline(server: Server?, status: Probe?, why: String, onRetry: () -> Unit, onServers: () -> Unit) {
+    val ctx = LocalContext.current
+    val fr = remember { FocusRequester() }
+    val canStartApp = server?.isLocal == true && runCatching { ctx.packageManager.getPackageInfo(TORRSERVE_APP, 0) }.isSuccess
+    Column(Modifier.fillMaxSize().padding(48.dp), verticalArrangement = Arrangement.Center) {
+        StatusChip(server, status) { onServers() }
+        Text(why, fontSize = 18.sp, modifier = Modifier.padding(vertical = 18.dp).widthIn(max = 700.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = onRetry, modifier = Modifier.focusRequester(fr)) { Text("Повторить") }
+            Button(onClick = onServers) { Text("Выбрать сервер") }
+            if (canStartApp) Button(onClick = {
+                ctx.packageManager.getLaunchIntentForPackage(TORRSERVE_APP)?.let { ctx.startActivity(it) }
+            }) { Text("Запустить TorrServe") }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+}
+
+@Composable
+fun Message(text: String, onClick: (() -> Unit)? = null) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (onClick != null) {
+            val fr = remember { FocusRequester() }
+            Button(onClick = onClick, modifier = Modifier.focusRequester(fr)) { Text(text) }
+            LaunchedEffect(Unit) { fr.requestFocus() }
+        } else Text(text, fontSize = 22.sp, color = Color(0xFF8A98A8))
+    }
+}
+
+@Composable
+fun Home(groups: List<Group>, lastKey: State<String?>, server: Server?, status: Probe?, banner: String?,
+         onServers: () -> Unit, open: (Group) -> Unit) {
+    val rows = buildList {
+        add("Недавние" to groups.take(15))
+        add("Сериалы" to groups.filter { it.isTv })
+        add("Фильмы" to groups.filter { !it.isTv })
+    }.filter { it.second.isNotEmpty() }
+    val first = remember { FocusRequester() }
+    var focused by remember { mutableStateOf<Group?>(null) }
+    Column(Modifier.fillMaxSize()) {
+        Box {
+            Header(focused ?: groups.firstOrNull())
+            StatusChip(server, status, Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 32.dp)) { onServers() }
+            if (banner != null) Text(banner, fontSize = 12.sp, color = Color(0xFFEF5350),
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 48.dp, top = 22.dp))
+        }
+        LazyColumn(contentPadding = PaddingValues(bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            itemsIndexed(rows) { ri, (title, list) ->
+                Column {
+                    Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 48.dp, bottom = 6.dp))
+                    LazyRow(contentPadding = PaddingValues(horizontal = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        itemsIndexed(list, key = { _, g -> g.key }) { i, g ->
+                            val restore = remember { FocusRequester() }
+                            val mod = when {
+                                lastKey.value == g.key && ri == rowOf(rows, g) -> Modifier.focusRequester(restore)
+                                ri == 0 && i == 0 && lastKey.value == null -> Modifier.focusRequester(first)
+                                else -> Modifier
+                            }
+                            Poster(g, mod, onFocus = { focused = g }) { open(g) }
+                            if (lastKey.value == g.key && ri == rowOf(rows, g)) LaunchedEffect(Unit) { runCatching { restore.requestFocus() } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { if (lastKey.value == null) runCatching { first.requestFocus() } }
+}
+
+private fun rowOf(rows: List<Pair<String, List<Group>>>, g: Group) = rows.indexOfFirst { r -> r.second.any { it.key == g.key } }
+
+@Composable
+fun Header(g: Group?) {
+    Box(Modifier.fillMaxWidth().height(170.dp)) {
+        if (g?.backdrop != null) AsyncImage(g.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.45f))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xFF0F1318)))))
+        if (g != null) Column(Modifier.align(Alignment.BottomStart).padding(start = 48.dp, end = 300.dp, bottom = 12.dp)) {
+            Text(g.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOf(g.year, g.rating.let { if (it.isEmpty()) "" else "★ $it" }, versionsLabel(g.versions.size)).filter { it.isNotEmpty() }.joinToString("  ·  "),
+                fontSize = 13.sp, color = Color(0xFFB8C7D9))
+            if (g.overview.isNotEmpty()) Text(g.overview, fontSize = 12.sp, color = Color(0xFF8A98A8), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+fun versionsLabel(n: Int) = when {
+    n == 1 -> ""
+    n % 10 == 1 && n % 100 != 11 -> "$n версия"
+    n % 10 in 2..4 && n % 100 !in 12..14 -> "$n версии"
+    else -> "$n версий"
+}
+
+@Composable
+fun Poster(g: Group, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
+    Column(modifier.width(108.dp)) {
+        Card(onClick = onClick, modifier = Modifier.width(108.dp).aspectRatio(2f / 3f)
+            .onFocusChanged { if (it.isFocused) onFocus() }) {
+            Box(Modifier.fillMaxSize().background(Color(0xFF171D25))) {
+                if (g.poster != null) AsyncImage(g.poster, g.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                else Text(g.name, Modifier.align(Alignment.Center).padding(8.dp), fontSize = 14.sp)
+                if (g.versions.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).background(Color(0xCC000000), androidx.compose.foundation.shape.RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                    Text("×${g.versions.size}", fontSize = 13.sp, color = Color(0xFFFFB300), fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Text(g.name, fontSize = 11.sp, color = Color(0xFFB8C7D9), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+@Composable
+fun Details(g: Group, pick: (Version) -> Unit) {
+    val ctx = LocalContext.current
+    val first = remember { FocusRequester() }
+    Box(Modifier.fillMaxSize()) {
+        if (g.backdrop != null) AsyncImage(g.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.25f))
+        Row(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
+            if (g.poster != null) AsyncImage(g.poster, null, contentScale = ContentScale.Crop, modifier = Modifier.width(170.dp).aspectRatio(2f / 3f))
+            Column(Modifier.weight(1f)) {
+                Text(g.name, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Text(listOf(g.year, if (g.rating.isEmpty()) "" else "★ ${g.rating}", if (g.isTv) "сериал" else "фильм").filter { it.isNotEmpty() }.joinToString("  ·  "),
+                    fontSize = 14.sp, color = Color(0xFFB8C7D9), modifier = Modifier.padding(vertical = 4.dp))
+                if (g.overview.isNotEmpty()) Text(g.overview, fontSize = 12.sp, color = Color(0xFF8A98A8), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(if (g.versions.size > 1) "Версии" else "Версия", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    itemsIndexed(g.versions) { i, v ->
+                        ListItem(selected = false, onClick = { pick(v) },
+                            modifier = if (i == 0) Modifier.focusRequester(first) else Modifier,
+                            headlineContent = { Text(v.quality.ifEmpty { "—" }, fontSize = 14.sp) },
+                            supportingContent = { Text(cleanTitle(v.title), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) })
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+}
+
+@Composable
+fun Files(g: Group, v: Version) {
+    val ctx = LocalContext.current
+    var files by remember { mutableStateOf<List<VFile>?>(null) }
+    var viewed by remember { mutableStateOf(emptySet<Int>()) }
+    var err by remember { mutableStateOf<String?>(null) }
+    var autoPlayed by remember { mutableStateOf(false) }
+    LaunchedEffect(v.hash) {
+        runCatching { withContext(Dispatchers.IO) { loadFiles(v.hash) to loadViewed(v.hash) } }
+            .onSuccess { (f, w) -> files = f; viewed = w }
+            .onFailure { err = it.message ?: it.toString() }
+    }
+    val fs = files
+    // A film with one video file plays straight away.
+    if (fs != null && fs.size == 1 && !autoPlayed) LaunchedEffect(Unit) {
+        autoPlayed = true
+        withContext(Dispatchers.IO) { setViewed(v.hash, fs[0].id) }
+        play(ctx, g, v, fs[0])
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp)) {
+        Text(g.name, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text(v.quality, fontSize = 13.sp, color = Color(0xFFB8C7D9), modifier = Modifier.padding(bottom = 14.dp))
+        when {
+            err != null -> Text("Ошибка: $err", color = Color(0xFFEF5350))
+            fs == null -> Text("Подключаюсь к раздаче…", color = Color(0xFF8A98A8), fontSize = 18.sp)
+            fs.isEmpty() -> Text("Видеофайлы не найдены (нет пиров?)", color = Color(0xFF8A98A8))
+            else -> {
+                val next = fs.indexOfFirst { it.id !in viewed }.coerceAtLeast(0)
+                val fr = remember { FocusRequester() }
+                val ls = rememberLazyListState()
+                LazyColumn(state = ls, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    itemsIndexed(fs) { i, f ->
+                        val seen = f.id in viewed
+                        ListItem(selected = false, onClick = {
+                            viewed = viewed + f.id
+                            Thread { setViewed(v.hash, f.id) }.start()
+                            play(ctx, g, v, f)
+                        }, modifier = if (i == next) Modifier.focusRequester(fr) else Modifier,
+                            headlineContent = { Text(f.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (seen) Color(0xFF8A98A8) else Color.Unspecified) },
+                            leadingContent = { Text(if (seen) "✓" else "▶", fontSize = 16.sp, color = if (seen) Color(0xFF4CAF50) else Color(0xFFFFB300)) },
+                            trailingContent = { Text(gb(f.size), fontSize = 13.sp, color = Color(0xFF8A98A8)) })
+                    }
+                }
+                LaunchedEffect(fs) { ls.scrollToItem(next); kotlinx.coroutines.delay(50); runCatching { fr.requestFocus() } }
+            }
+        }
+    }
+}
