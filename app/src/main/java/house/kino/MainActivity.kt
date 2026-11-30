@@ -34,6 +34,14 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -57,7 +65,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFFFB300))) {
-                Surface(Modifier.fillMaxSize(), colors = SurfaceDefaults.colors(containerColor = Color(0xFF0F1318), contentColor = Color(0xFFE6EDF5))) { App() }
+                Surface(Modifier.fillMaxSize(), colors = SurfaceDefaults.colors(containerColor = BG, contentColor = TEXT)) { App() }
             }
         }
     }
@@ -191,7 +199,7 @@ fun Home(groups: List<Group>, lastKey: State<String?>, server: Server?, status: 
         LazyColumn(contentPadding = PaddingValues(bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             itemsIndexed(rows) { ri, (title, list) ->
                 Column {
-                    Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 48.dp, bottom = 6.dp))
+                    RowTitle(title, Modifier.padding(start = 48.dp, bottom = 8.dp))
                     LazyRow(contentPadding = PaddingValues(horizontal = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         itemsIndexed(list, key = { _, g -> g.key }) { i, g ->
                             val restore = remember { FocusRequester() }
@@ -217,7 +225,8 @@ private fun rowOf(rows: List<Pair<String, List<Group>>>, g: Group) = rows.indexO
 fun Header(g: Group?) {
     Box(Modifier.fillMaxWidth().height(170.dp)) {
         if (g?.backdrop != null) AsyncImage(g.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.45f))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xFF0F1318)))))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, BG))))
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(BG, Color.Transparent, Color.Transparent))))
         if (g != null) Column(Modifier.align(Alignment.BottomStart).padding(start = 48.dp, end = 300.dp, bottom = 12.dp)) {
             Text(g.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(listOf(g.year, g.rating.let { if (it.isEmpty()) "" else "★ $it" }, versionsLabel(g.versions.size)).filter { it.isNotEmpty() }.joinToString("  ·  "),
@@ -238,7 +247,10 @@ fun versionsLabel(n: Int) = when {
 fun Poster(g: Group, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
     Column(modifier.width(108.dp)) {
         Card(onClick = onClick, modifier = Modifier.width(108.dp).aspectRatio(2f / 3f)
-            .onFocusChanged { if (it.isFocused) onFocus() }) {
+            .onFocusChanged { if (it.isFocused) onFocus() },
+            shape = CardDefaults.shape(RoundedCornerShape(10.dp)),
+            border = CardDefaults.border(focusedBorder = Border(BorderStroke(3.dp, AMBER), shape = RoundedCornerShape(10.dp))),
+            glow = CardDefaults.glow(focusedGlow = Glow(AMBER.copy(alpha = 0.5f), 18.dp))) {
             Box(Modifier.fillMaxSize().background(Color(0xFF171D25))) {
                 if (g.poster != null) AsyncImage(g.poster, g.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 else Text(g.name, Modifier.align(Alignment.Center).padding(8.dp), fontSize = 14.sp)
@@ -253,72 +265,103 @@ fun Poster(g: Group, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Uni
 
 @Composable
 fun Details(list: List<Group>, i: Int, go: (Int) -> Unit, pick: (Version) -> Unit) {
-    val g = list[i]
-    val prev = list.getOrNull(i - 1)
-    val next = list.getOrNull(i + 1)
-    val first = remember(g.key) { FocusRequester() }
-    Box(Modifier.fillMaxSize()
+    var dir by remember { mutableIntStateOf(1) }
+    Box(Modifier.fillMaxSize().background(BG)
         // ◀ ▶ switch to the neighbour film of the same home row; ▲ ▼ stay in the versions list.
         .onPreviewKeyEvent { e ->
             when {
                 e.type != KeyEventType.KeyDown -> false
-                e.key == Key.DirectionLeft -> { if (prev != null) go(i - 1); true }
-                e.key == Key.DirectionRight -> { if (next != null) go(i + 1); true }
+                e.key == Key.DirectionLeft -> { if (i > 0) { dir = -1; go(i - 1) }; true }
+                e.key == Key.DirectionRight -> { if (i < list.lastIndex) { dir = 1; go(i + 1) }; true }
                 else -> false
             }
         }) {
-        if (g.backdrop != null) AsyncImage(g.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.22f))
-        // Layout: neighbour 0.6 · current film 1.8 · neighbour 0.6 (of 3).
-        Row(Modifier.fillMaxSize().padding(top = 28.dp, bottom = 40.dp)) {
-            Neighbour(prev, "◀", Modifier.weight(0.6f))
-            Column(Modifier.weight(1.8f).fillMaxHeight()
-                .background(Color(0xE60F1318), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                .padding(horizontal = 24.dp, vertical = 20.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        // Backdrop crossfades between films; vignette keeps text readable.
+        Crossfade(list[i].backdrop, animationSpec = tween(450), label = "bd") { bd ->
+            if (bd != null) AsyncImage(bd, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.4f))
+        }
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(BG, Color(0x990B0E13), Color(0x990B0E13), BG))))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x660B0E13), Color.Transparent, BG))))
+
+        AnimatedContent(i, transitionSpec = {
+            (slideInHorizontally(tween(320)) { w -> dir * w / 5 } + fadeIn(tween(320))) togetherWith
+                (slideOutHorizontally(tween(320)) { w -> -dir * w / 5 } + fadeOut(tween(200)))
+        }, label = "film") { idx ->
+            DetailsPage(list, idx, pick)
+        }
+
+        val g = list[i]
+        HintBar(buildList {
+            if (g.versions.size > 1) add("▲▼" to "версия")
+            add("OK" to if (g.isTv) "серии" else "смотреть")
+            if (list.size > 1) add("◀ ▶" to "другие фильмы · ${i + 1} из ${list.size}")
+            add("Назад" to "к списку")
+        }, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+    }
+}
+
+@Composable
+private fun DetailsPage(list: List<Group>, i: Int, pick: (Version) -> Unit) {
+    val g = list[i]
+    val first = remember(g.key) { FocusRequester() }
+    // Layout: neighbour 0.6 · current film 1.8 · neighbour 0.6 (of 3).
+    Row(Modifier.fillMaxSize().padding(top = 26.dp, bottom = 44.dp)) {
+        Neighbour(list.getOrNull(i - 1), "◀", Modifier.weight(0.6f))
+        Column(Modifier.weight(1.8f).fillMaxHeight()
+            .shadow(24.dp, RoundedCornerShape(18.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xF2161B24), Color(0xF20E1218))), RoundedCornerShape(18.dp))
+            .border(1.dp, LINE, RoundedCornerShape(18.dp))
+            .padding(horizontal = 24.dp, vertical = 20.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                Box(Modifier.width(112.dp).aspectRatio(2f / 3f).shadow(12.dp, RoundedCornerShape(10.dp))
+                    .background(CARD, RoundedCornerShape(10.dp))) {
                     if (g.poster != null) AsyncImage(g.poster, null, contentScale = ContentScale.Crop,
-                        modifier = Modifier.width(110.dp).aspectRatio(2f / 3f))
-                    Column(Modifier.weight(1f)) {
-                        Text(g.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(listOf(g.year, if (g.rating.isEmpty()) "" else "★ ${g.rating}", if (g.isTv) "сериал" else "фильм").filter { it.isNotEmpty() }.joinToString("  ·  "),
-                            fontSize = 13.sp, color = Color(0xFFB8C7D9), modifier = Modifier.padding(vertical = 4.dp))
-                        if (g.overview.isNotEmpty()) Text(g.overview, fontSize = 11.sp, color = DIM, maxLines = 5, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
-                    }
+                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)))
                 }
-                Text(if (g.versions.size > 1) "Версии · ${g.versions.size}" else "Версия", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    itemsIndexed(g.versions, key = { _, v -> v.hash }) { vi, v ->
-                        ListItem(selected = false, onClick = { pick(v) },
-                            modifier = if (vi == 0) Modifier.focusRequester(first) else Modifier,
-                            headlineContent = { Text(v.quality.ifEmpty { "—" }, fontSize = 13.sp) },
-                            supportingContent = { Text(cleanTitle(v.title), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp) })
+                Column(Modifier.weight(1f)) {
+                    Text(g.name, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, color = TEXT, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 27.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
+                        if (g.rating.isNotEmpty()) {
+                            Text("★ ${g.rating}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AMBER)
+                            Spacer(Modifier.width(12.dp))
+                        }
+                        if (g.year.isNotEmpty()) { Text(g.year, fontSize = 13.sp, color = SOFT); Spacer(Modifier.width(12.dp)) }
+                        Text(if (g.isTv) "СЕРИАЛ" else "ФИЛЬМ", fontSize = 10.sp, letterSpacing = 1.5.sp, color = SOFT,
+                            modifier = Modifier.border(1.dp, Color(0x55B8C4D3), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
                     }
+                    if (g.overview.isNotEmpty()) Text(g.overview, fontSize = 11.sp, color = DIM, maxLines = 5, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
                 }
             }
-            Neighbour(next, "▶", Modifier.weight(0.6f))
+            RowTitle(if (g.versions.size > 1) "Версии · ${g.versions.size}" else "Версия", Modifier.padding(top = 14.dp, bottom = 6.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                itemsIndexed(g.versions, key = { _, v -> v.hash }) { vi, v ->
+                    ListItem(selected = false, onClick = { pick(v) },
+                        modifier = if (vi == 0) Modifier.focusRequester(first) else Modifier,
+                        colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
+                        headlineContent = { Badges(v.quality.ifEmpty { "—" }) },
+                        supportingContent = { Text(cleanTitle(v.title), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp, color = DIM) })
+                }
+            }
         }
-        Text(buildList {
-            if (g.versions.size > 1) add("▲▼ версия")
-            add("OK — " + if (g.isTv) "серии" else "смотреть")
-            if (prev != null || next != null) add("◀ ▶ другие фильмы · ${i + 1} из ${list.size}")
-            add("Назад — к списку")
-        }.joinToString("     "), fontSize = 11.sp, color = DIM,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+        Neighbour(list.getOrNull(i + 1), "▶", Modifier.weight(0.6f))
     }
     LaunchedEffect(g.key) { runCatching { first.requestFocus() } }
 }
 
-/** Side preview of the previous / next film: dimmed poster, arrow and name. Empty space at the row's ends. */
+/** Side preview of the previous / next film: dimmed, slightly smaller poster with arrow and name. */
 @Composable
 fun Neighbour(g: Group?, arrow: String, modifier: Modifier) {
     Box(modifier.fillMaxHeight(), contentAlignment = Alignment.Center) {
         if (g == null) return@Box
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 18.dp).alpha(0.55f)) {
-            Box(Modifier.fillMaxWidth(0.8f).aspectRatio(2f / 3f).background(Color(0xFF171D25), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))) {
-                if (g.poster != null) AsyncImage(g.poster, g.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        Column(horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 20.dp).graphicsLayer { scaleX = 0.92f; scaleY = 0.92f; alpha = 0.6f }) {
+            Box(Modifier.fillMaxWidth(0.82f).aspectRatio(2f / 3f).shadow(16.dp, RoundedCornerShape(12.dp))
+                .background(CARD, RoundedCornerShape(12.dp))) {
+                if (g.poster != null) AsyncImage(g.poster, g.name, contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)))
             }
-            Text(arrow, fontSize = 20.sp, modifier = Modifier.padding(top = 8.dp))
-            Text(g.name, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            Text(arrow, fontSize = 18.sp, color = AMBER, modifier = Modifier.padding(top = 10.dp))
+            Text(g.name, fontSize = 11.sp, color = SOFT, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
     }
@@ -343,32 +386,68 @@ fun Files(g: Group, v: Version) {
         withContext(Dispatchers.IO) { setViewed(v.hash, fs[0].id) }
         play(ctx, g, v, fs[0])
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp)) {
-        Text(g.name, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text(v.quality, fontSize = 13.sp, color = Color(0xFFB8C7D9), modifier = Modifier.padding(bottom = 14.dp))
+    Box(Modifier.fillMaxSize().background(BG)) {
+    if (g.backdrop != null) AsyncImage(g.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.18f))
+    Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(BG, Color(0xCC0B0E13), Color(0x660B0E13)))))
+    Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 28.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 14.dp)) {
+            if (g.poster != null) AsyncImage(g.poster, null, contentScale = ContentScale.Crop,
+                modifier = Modifier.width(54.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp)))
+            Column(Modifier.padding(start = 16.dp)) {
+                Text(g.name, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = TEXT)
+                Row(Modifier.padding(top = 4.dp)) { Badges(v.quality) }
+                val total = fs?.size ?: 0
+                if (total > 1) {
+                    val seenN = fs!!.count { it.id in viewed }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                        Box(Modifier.width(160.dp).height(4.dp).background(Color(0x22FFFFFF), RoundedCornerShape(2.dp))) {
+                            Box(Modifier.fillMaxHeight().fillMaxWidth(seenN / total.toFloat()).background(AMBER, RoundedCornerShape(2.dp)))
+                        }
+                        Text("$seenN из $total", fontSize = 11.sp, color = DIM, modifier = Modifier.padding(start = 8.dp))
+                    }
+                }
+            }
+        }
         when {
-            err != null -> Text("Ошибка: $err", color = Color(0xFFEF5350))
-            fs == null -> Text("Подключаюсь к раздаче…", color = Color(0xFF8A98A8), fontSize = 18.sp)
-            fs.isEmpty() -> Text("Видеофайлы не найдены (нет пиров?)", color = Color(0xFF8A98A8))
+            err != null -> Text("Ошибка: $err", color = RED)
+            fs == null -> Text("Подключаюсь к раздаче…", color = DIM, fontSize = 16.sp)
+            fs.isEmpty() -> Text("Видеофайлы не найдены (нет пиров?)", color = DIM)
             else -> {
                 val next = fs.indexOfFirst { it.id !in viewed }.coerceAtLeast(0)
                 val fr = remember { FocusRequester() }
                 val ls = rememberLazyListState()
-                LazyColumn(state = ls, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LazyColumn(state = ls, verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
                     itemsIndexed(fs) { i, f ->
                         val seen = f.id in viewed
+                        val ep = episodeLabel(f.name)
                         ListItem(selected = false, onClick = {
                             viewed = viewed + f.id
                             Thread { setViewed(v.hash, f.id) }.start()
                             play(ctx, g, v, f)
                         }, modifier = if (i == next) Modifier.focusRequester(fr) else Modifier,
-                            headlineContent = { Text(f.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (seen) Color(0xFF8A98A8) else Color.Unspecified) },
-                            leadingContent = { Text(if (seen) "✓" else "▶", fontSize = 16.sp, color = if (seen) Color(0xFF4CAF50) else Color(0xFFFFB300)) },
-                            trailingContent = { Text(gb(f.size), fontSize = 13.sp, color = Color(0xFF8A98A8)) })
+                            colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
+                            headlineContent = { Text(ep ?: f.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (seen) DIM else TEXT) },
+                            supportingContent = if (ep != null) ({ Text(f.name, fontSize = 10.sp, color = DIM, maxLines = 1, overflow = TextOverflow.Ellipsis) }) else null,
+                            leadingContent = {
+                                Box(Modifier.size(26.dp).background(if (seen) Color(0x334CAF50) else Color(0x33FFB300), androidx.compose.foundation.shape.CircleShape),
+                                    contentAlignment = Alignment.Center) {
+                                    Text(if (seen) "✓" else "▶", fontSize = 12.sp, color = if (seen) GREEN else AMBER)
+                                }
+                            },
+                            trailingContent = { Text(gb(f.size), fontSize = 12.sp, color = DIM) })
                     }
                 }
                 LaunchedEffect(fs) { ls.scrollToItem(next); kotlinx.coroutines.delay(50); runCatching { fr.requestFocus() } }
             }
         }
     }
+    }
+}
+
+/** "S01E02" / "1-002" / "серия 5" -> "Сезон 1 · Серия 2"; null when the name has no episode number. */
+fun episodeLabel(name: String): String? {
+    Regex("""[Ss](\d{1,2})[ ._-]?[Ee](\d{1,3})""").find(name)?.let { return "Сезон ${it.groupValues[1].toInt()} · Серия ${it.groupValues[2].toInt()}" }
+    Regex("""^(\d{1,2})-(\d{1,3})\.""").find(name)?.let { return "Сезон ${it.groupValues[1].toInt()} · Серия ${it.groupValues[2].toInt()}" }
+    Regex("""(?i)(?:серия|episode|ep)[ ._-]*(\d{1,3})""").find(name)?.let { return "Серия ${it.groupValues[1].toInt()}" }
+    return null
 }
