@@ -68,4 +68,9 @@ jobs:
         if: steps.ver.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/*.apk --title "TorrShelf ${GITHUB_REF_NAME}" --generate-notes
+        # Notes = commit subjects since the previous tag (shown in the app's update screen).
+        run: |
+          prev=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          range=${prev:+$prev..}$GITHUB_REF_NAME
+          git log --no-merges --format='- %s' "$range" | grep -v -E '^- Release [0-9]' > notes.md || true
+          gh release create "$GITHUB_REF_NAME" out/*.apk --title "TorrShelf ${GITHUB_REF_NAME}" --notes-file notes.md
