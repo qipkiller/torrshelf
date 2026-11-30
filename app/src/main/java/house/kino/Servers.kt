@@ -15,6 +15,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -53,43 +62,77 @@ fun Dot(c: Color) = Box(Modifier.size(10.dp).background(c, CircleShape))
 fun StatusChip(server: Server?, p: Probe?, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val (txt, c) = if (server == null) "сервер не выбран" to RED else statusText(p)
     Surface(onClick = onClick, modifier = modifier, shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color(0xCC171D25), focusedContainerColor = Color(0xFFE6EDF5))) {
+        colors = ClickableSurfaceDefaults.colors(containerColor = Color(0xCC171D25), focusedContainerColor = Color(0xFFE6EDF5),
+            contentColor = Color(0xFFE6EDF5), focusedContentColor = Color(0xFF0F1318))) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Dot(c)
             Spacer(Modifier.width(8.dp))
-            Text((server?.label?.let { "$it · " } ?: "") + txt, fontSize = 12.sp)
+            Text((server?.label?.let { "$it · " } ?: "") + txt, fontSize = 12.sp, color = LocalContentColor.current)
         }
     }
 }
 
 /**
- * TV text field. On focus the cursor jumps to the end, so with the TV keyboard you only append or erase the tail
- * (e.g. the last octet of a prefilled IP) instead of retyping everything.
+ * TV text field in two states, like system TV settings:
+ * - idle: a normal focusable button showing the value; the D-pad moves between fields, no keyboard pops up;
+ * - editing (after OK): the real text field with the TV keyboard, cursor at the end; ✓ / Back returns to idle.
  */
 @Composable
 fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier,
           number: Boolean = false, ip: Boolean = false, password: Boolean = false, width: Int = 260) {
-    var focused by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    val idleFr = remember { FocusRequester() }
+    val editFr = remember { FocusRequester() }
+    val kb = LocalSoftwareKeyboardController.current
     var tfv by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     if (tfv.text != value) tfv = TextFieldValue(value, TextRange(value.length))
+    var hadFocus by remember { mutableStateOf(false) }
+    fun finish() { editing = false; hadFocus = false; kb?.hide() }
     Column(modifier) {
         Text(label, fontSize = 11.sp, color = DIM, modifier = Modifier.padding(bottom = 3.dp))
-        BasicTextField(
-            value = tfv, onValueChange = { tfv = it; if (it.text != value) onChange(it.text) }, singleLine = true,
-            textStyle = TextStyle(color = Color(0xFFE6EDF5), fontSize = 15.sp),
-            cursorBrush = SolidColor(AMBER),
-            visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-            keyboardOptions = KeyboardOptions(keyboardType = when {
-                number -> KeyboardType.Number; ip -> KeyboardType.Decimal; password -> KeyboardType.Password; else -> KeyboardType.Uri }),
-            modifier = Modifier.width(width.dp)
-                .onFocusChanged {
-                    if (it.isFocused && !focused) tfv = tfv.copy(selection = TextRange(tfv.text.length))
-                    focused = it.isFocused
-                }
-                .background(Color(0xFF171D25), RoundedCornerShape(8.dp))
-                .border(2.dp, if (focused) AMBER else Color(0xFF26303C), RoundedCornerShape(8.dp))
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-        )
+        if (!editing) {
+            Surface(onClick = { editing = true }, modifier = Modifier.width(width.dp).focusRequester(idleFr),
+                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
+                colors = ClickableSurfaceDefaults.colors(containerColor = Color(0xFF171D25), focusedContainerColor = Color(0xFF26303C),
+                    contentColor = Color(0xFFE6EDF5), focusedContentColor = Color(0xFFE6EDF5)),
+                border = ClickableSurfaceDefaults.border(
+                    border = Border(androidx.compose.foundation.BorderStroke(2.dp, Color(0xFF26303C)), shape = RoundedCornerShape(8.dp)),
+                    focusedBorder = Border(androidx.compose.foundation.BorderStroke(2.dp, AMBER), shape = RoundedCornerShape(8.dp)))) {
+                Text(if (password) "•".repeat(value.length) else value, fontSize = 15.sp, maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp))
+            }
+        } else {
+            BasicTextField(
+                value = tfv, onValueChange = { tfv = it; if (it.text != value) onChange(it.text) }, singleLine = true,
+                textStyle = TextStyle(color = Color(0xFFE6EDF5), fontSize = 15.sp),
+                cursorBrush = SolidColor(AMBER),
+                visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = when {
+                    number -> KeyboardType.Number; ip -> KeyboardType.Decimal; password -> KeyboardType.Password; else -> KeyboardType.Uri }),
+                keyboardActions = KeyboardActions(onDone = { finish() }),
+                modifier = Modifier.width(width.dp).focusRequester(editFr)
+                    .onPreviewKeyEvent { e ->
+                        if (e.type == KeyEventType.KeyUp && (e.key == Key.Back || e.key == Key.DirectionUp || e.key == Key.DirectionDown)) { finish(); true }
+                        else e.key == Key.DirectionUp || e.key == Key.DirectionDown
+                    }
+                    // The first callback comes before focus is requested (isFocused=false): ignore it, exit only on a real loss.
+                    .onFocusChanged { if (it.isFocused) hadFocus = true else if (hadFocus && editing) finish() }
+                    .background(Color(0xFF171D25), RoundedCornerShape(8.dp))
+                    .border(2.dp, AMBER, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+            )
+            LaunchedEffect(Unit) {
+                tfv = tfv.copy(selection = TextRange(tfv.text.length))
+                runCatching { editFr.requestFocus() }
+                kb?.show()
+            }
+        }
+    }
+    // Back from editing: focus returns to the same field.
+    var wasEditing by remember { mutableStateOf(false) }
+    LaunchedEffect(editing) {
+        if (wasEditing && !editing) runCatching { idleFr.requestFocus() }
+        wasEditing = editing
     }
 }
 
@@ -180,9 +223,8 @@ fun ServersScreen(first: Boolean, current: Server?, onChosen: (Server) -> Unit) 
         item { Section("Поиск в сети") }
         item {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Field("Порт", port, { v -> port = v.filter { it.isDigit() }.take(5) }, number = true, width = 110,
-                    modifier = if (saved.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier)
-                Button(onClick = { if (!scanning) startScan() }) { Text(if (scanning) "Ищу…" else "Искать") }
+                Field("Порт", port, { v -> port = v.filter { it.isDigit() }.take(5) }, number = true, width = 110)
+                Button(onClick = { if (!scanning) startScan() }, modifier = if (saved.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier) { Text(if (scanning) "Ищу…" else "Искать") }
                 if (port != DEFAULT_PORT.toString()) Button(onClick = { port = DEFAULT_PORT.toString() }) { Text("$DEFAULT_PORT") }
             }
             val (a, b) = progress
