@@ -94,6 +94,7 @@ fun App() {
     var status by remember { mutableStateOf<Probe?>(null) }
     val lastKey = remember { mutableStateOf<String?>(null) }
     var update by remember { mutableStateOf<Release?>(null) }
+    var section by remember { mutableStateOf(Section.Home) }
 
     // Updates: GitHub releases, checked on start at most every 6 h.
     LaunchedEffect(Unit) {
@@ -128,7 +129,9 @@ fun App() {
             delay(15000)
         }
     }
-    BackHandler(enabled = stack.size > 1) { stack = stack.dropLast(1) }
+    BackHandler(enabled = stack.size > 1 || section != Section.Home) {
+        if (stack.size > 1) stack = stack.dropLast(1) else { section = Section.Home; lastKey.value = null }
+    }
     val openServers = { stack = stack + Screen.Servers() }
 
     when (val s = stack.last()) {
@@ -144,10 +147,17 @@ fun App() {
             groups == null -> Message("Загружаю…")
             groups!!.isEmpty() -> Offline(server, status, "В TorrServer пока нет торрентов. Добавь их через веб-интерфейс сервера (${server?.url}) или другим клиентом.",
                 onRetry = { reload++ }, onServers = openServers)
-            else -> Home(groups!!, lastKey, server, status, if (error != null) "Нет связи с сервером — показан сохранённый список" else null, openServers,
-                update, onUpdate = { r -> stack = stack + Screen.Update(r) }) { list, i ->
-                lastKey.value = list[i].key
-                stack = stack + Screen.Details(list, i)
+            else -> {
+                val openFilm: (List<Group>, Int) -> Unit = { list, i -> lastKey.value = list[i].key; stack = stack + Screen.Details(list, i) }
+                val onUpd: (Release) -> Unit = { r -> stack = stack + Screen.Update(r) }
+                MenuShell(section, { section = it }, server, status, update, openServers, onUpd) {
+                    when (section) {
+                        Section.Home -> Home(groups!!, lastKey, server, status,
+                            if (error != null) "Нет связи с сервером — показан сохранённый список" else null, openServers, update, onUpd, openFilm)
+                        Section.Series -> GridScreen("Сериалы", groups!!.filter { it.isTv }, lastKey, openFilm)
+                        Section.Films -> GridScreen("Фильмы", groups!!.filter { !it.isTv }, lastKey, openFilm)
+                    }
+                }
             }
         }
         is Screen.Details -> Details(s.list, s.i,
@@ -212,13 +222,13 @@ fun Home(groups: List<Group>, lastKey: State<String?>, server: Server?, status: 
                 StatusChip(server, status) { onServers() }
             }
             if (banner != null) Text(banner, fontSize = 12.sp, color = Color(0xFFEF5350),
-                modifier = Modifier.align(Alignment.TopStart).padding(start = 48.dp, top = 22.dp))
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 72.dp, top = 22.dp))
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             itemsIndexed(rows) { ri, (title, list) ->
                 Column {
-                    RowTitle(title, Modifier.padding(start = 48.dp, bottom = 8.dp))
-                    LazyRow(contentPadding = PaddingValues(horizontal = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RowTitle(title, Modifier.padding(start = 72.dp, bottom = 8.dp))
+                    LazyRow(contentPadding = PaddingValues(start = 72.dp, end = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         itemsIndexed(list, key = { _, g -> g.key }) { i, g ->
                             val restore = remember { FocusRequester() }
                             val mod = when {
@@ -245,7 +255,7 @@ fun Header(g: Group?) {
         if (g?.backdrop != null) AsyncImage(g.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.45f))
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, BG))))
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(BG, Color.Transparent, Color.Transparent))))
-        if (g != null) Column(Modifier.align(Alignment.BottomStart).padding(start = 48.dp, end = 300.dp, bottom = 12.dp)) {
+        if (g != null) Column(Modifier.align(Alignment.BottomStart).padding(start = 72.dp, end = 300.dp, bottom = 12.dp)) {
             Text(g.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(listOf(g.year, g.rating.let { if (it.isEmpty()) "" else "★ $it" }, versionsLabel(g.versions.size)).filter { it.isNotEmpty() }.joinToString("  ·  "),
                 fontSize = 13.sp, color = Color(0xFFB8C7D9))

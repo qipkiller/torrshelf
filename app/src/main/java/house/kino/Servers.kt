@@ -212,6 +212,7 @@ fun ServersScreen(first: Boolean, current: Server?, onUpdate: (Release) -> Unit,
             items(saved, key = { "s" + it.url }) { s ->
                 val (t, c) = statusText(savedStatus[s.url])
                 ListItem(selected = s.url == current?.url, onClick = { connect(s) },
+                    colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
                     onLongClick = { Prefs.remove(ctx, s); refreshSaved() },
                     modifier = if (s == saved.first()) Modifier.focusRequester(firstFocus) else Modifier,
                     leadingContent = { Dot(c) },
@@ -237,7 +238,7 @@ fun ServersScreen(first: Boolean, current: Server?, onUpdate: (Release) -> Unit,
         }
         items(found, key = { "f" + it.url }) { f ->
             val isLocal = f.url.contains("127.0.0.1")
-            ListItem(selected = false, onClick = {
+            ListItem(selected = false, colors = rowColors(), border = rowBorder(), shape = rowShapeC(), onClick = {
                     if (f.needAuth) { fillForm(f.url); formMsg = "Сервер просит логин и пароль" to AMBER } else connect(Server(f.url))
                 },
                 leadingContent = { Dot(if (f.needAuth) AMBER else GREEN) },

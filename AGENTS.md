@@ -21,6 +21,7 @@ No DI, no navigation library, no ViewModels: state lives in composables, navigat
 | `Servers.kt` | Server screen (saved servers, LAN search with port, manual IP/port/login), `StatusChip`, TV text `Field` |
 | `MainActivity.kt` | `App()` state and navigation, Home rows, Details carousel, Files (episodes), `play()` |
 | `Updater.kt`, `UpdateScreen.kt` | GitHub Releases check, APK download, install permission, system installer |
+| `Menu.kt` | Side menu (`NavigationDrawer`: sections, server status, update) and the Series / Films poster grid |
 | `Style.kt` | Colours, quality `Badge`s, list row colours/borders, `HintBar` / `KeyHint`, `RowTitle` |
 
 ## Build and run
