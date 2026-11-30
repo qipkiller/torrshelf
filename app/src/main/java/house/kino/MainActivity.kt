@@ -53,6 +53,7 @@ const val VIMU = "net.gtvbox.videoplayer"
 sealed interface Screen {
     data object Home : Screen
     data class Servers(val first: Boolean = false) : Screen
+    data class Update(val r: Release) : Screen
     /** A film opened from a home row: [list] is that row, so ◀ ▶ walk through it. */
     data class Details(val list: List<Group>, val i: Int) : Screen {
         val g get() = list[i]
@@ -92,6 +93,13 @@ fun App() {
     var reload by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf<Probe?>(null) }
     val lastKey = remember { mutableStateOf<String?>(null) }
+    var update by remember { mutableStateOf<Release?>(null) }
+
+    // Updates: GitHub releases, checked on start at most every 6 h.
+    LaunchedEffect(Unit) {
+        if (UpdatePrefs.due(ctx)) runCatching { withContext(Dispatchers.IO) { checkUpdate() } }
+            .onSuccess { update = it; UpdatePrefs.mark(ctx) }
+    }
 
     // Library: cached copy first (instant start, works offline), then the live list.
     LaunchedEffect(server, reload) {
@@ -124,7 +132,8 @@ fun App() {
     val openServers = { stack = stack + Screen.Servers() }
 
     when (val s = stack.last()) {
-        is Screen.Servers -> ServersScreen(s.first, server) { chosen ->
+        is Screen.Update -> UpdateScreen(s.r)
+        is Screen.Servers -> ServersScreen(s.first, server, onUpdate = { r -> update = r; stack = stack + Screen.Update(r) }) { chosen ->
             if (chosen != server) { groups = null; lastKey.value = null; fromCache = false }
             server = chosen
             reload++
@@ -135,7 +144,8 @@ fun App() {
             groups == null -> Message("Загружаю…")
             groups!!.isEmpty() -> Offline(server, status, "В TorrServer пока нет торрентов. Добавь их через веб-интерфейс сервера (${server?.url}) или другим клиентом.",
                 onRetry = { reload++ }, onServers = openServers)
-            else -> Home(groups!!, lastKey, server, status, if (error != null) "Нет связи с сервером — показан сохранённый список" else null, openServers) { list, i ->
+            else -> Home(groups!!, lastKey, server, status, if (error != null) "Нет связи с сервером — показан сохранённый список" else null, openServers,
+                update, onUpdate = { r -> stack = stack + Screen.Update(r) }) { list, i ->
                 lastKey.value = list[i].key
                 stack = stack + Screen.Details(list, i)
             }
@@ -181,7 +191,7 @@ fun Message(text: String, onClick: (() -> Unit)? = null) {
 
 @Composable
 fun Home(groups: List<Group>, lastKey: State<String?>, server: Server?, status: Probe?, banner: String?,
-         onServers: () -> Unit, open: (List<Group>, Int) -> Unit) {
+         onServers: () -> Unit, update: Release?, onUpdate: (Release) -> Unit, open: (List<Group>, Int) -> Unit) {
     val rows = buildList {
         add("Недавние" to groups.take(15))
         add("Сериалы" to groups.filter { it.isTv })
@@ -192,7 +202,15 @@ fun Home(groups: List<Group>, lastKey: State<String?>, server: Server?, status: 
     Column(Modifier.fillMaxSize()) {
         Box {
             Header(focused ?: groups.firstOrNull())
-            StatusChip(server, status, Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 32.dp)) { onServers() }
+            Row(Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 32.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (update != null) Surface(onClick = { onUpdate(update) }, shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
+                    colors = ClickableSurfaceDefaults.colors(containerColor = AMBER, focusedContainerColor = Color.White,
+                        contentColor = Color(0xFF1A1200), focusedContentColor = Color(0xFF1A1200))) {
+                    Text("⬆ Обновление ${update.version}", fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
+                }
+                StatusChip(server, status) { onServers() }
+            }
             if (banner != null) Text(banner, fontSize = 12.sp, color = Color(0xFFEF5350),
                 modifier = Modifier.align(Alignment.TopStart).padding(start = 48.dp, top = 22.dp))
         }

@@ -141,7 +141,7 @@ fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Mo
  * [first] = no server yet: search starts by itself.
  */
 @Composable
-fun ServersScreen(first: Boolean, current: Server?, onChosen: (Server) -> Unit) {
+fun ServersScreen(first: Boolean, current: Server?, onUpdate: (Release) -> Unit, onChosen: (Server) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var saved by remember { mutableStateOf(Prefs.servers(ctx)) }
@@ -268,6 +268,23 @@ fun ServersScreen(first: Boolean, current: Server?, onChosen: (Server) -> Unit) 
                 }) { Text("Подключить") }
             }
             formMsg?.let { (t, c) -> Text(t, color = c, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+        }
+
+        item { Section("Приложение") }
+        item {
+            var upd by remember { mutableStateOf<String?>(null) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("TorrShelf ${BuildConfig.VERSION_NAME}", fontSize = 14.sp, color = TEXT)
+                Button(onClick = {
+                    upd = "проверяю…"
+                    scope.launch {
+                        runCatching { withContext(Dispatchers.IO) { checkUpdate() } }
+                            .onSuccess { r -> UpdatePrefs.mark(ctx); if (r != null) { upd = null; onUpdate(r) } else upd = "Установлена последняя версия" }
+                            .onFailure { upd = "Не удалось проверить: ${it.message}" }
+                    }
+                }) { Text("Проверить обновления") }
+                upd?.let { Text(it, fontSize = 12.sp, color = DIM) }
+            }
         }
     }
 }

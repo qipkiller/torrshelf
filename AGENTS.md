@@ -20,6 +20,7 @@ No DI, no navigation library, no ViewModels: state lives in composables, navigat
 | `Net.kt` | `Server` profiles, `Prefs` (SharedPreferences: servers, current, scan port, library cache), `probe()` on `/echo`, LAN scan |
 | `Servers.kt` | Server screen (saved servers, LAN search with port, manual IP/port/login), `StatusChip`, TV text `Field` |
 | `MainActivity.kt` | `App()` state and navigation, Home rows, Details carousel, Files (episodes), `play()` |
+| `Updater.kt`, `UpdateScreen.kt` | GitHub Releases check, APK download, install permission, system installer |
 | `Style.kt` | Colours, quality `Badge`s, list row colours/borders, `HintBar` / `KeyHint`, `RowTitle` |
 
 ## Build and run
@@ -28,7 +29,7 @@ Requirements: JDK 17 and Android SDK (platform 35, build-tools 35). `local.prope
 
 ```sh
 export JAVA_HOME=/path/to/jdk-17          # e.g. $(brew --prefix openjdk@17)
-./gradlew assembleRelease                  # minified release, signed with the debug key for now
+./gradlew assembleRelease                  # minified; release key from ~/.android-keys/torrshelf-local.properties, else debug key
 adb connect <tv-ip>:5555
 adb -s <tv-ip>:5555 install -r app/build/outputs/apk/release/app-release.apk
 adb -s <tv-ip>:5555 shell am start -n house.kino/.MainActivity
@@ -77,6 +78,13 @@ single-file film starts playback and marks it watched on the server.
 - Stream URL: `/stream/<file name>?link=<hash>&index=<id>&play`. External players cannot ask for a password,
   so basic auth goes into the URL (`http://user:pass@host:port`).
 - The app only uses list / get / add / stat / viewed. It must not delete torrents.
+
+## Releases
+
+- Version lives in `gradle.properties` (`appVersion`). CI overrides it from the tag. `versionCode = X*10000 + Y*100 + Z`.
+- Releasing means pushing a tag `vX.Y.Z`. `.github/workflows/build.yml` signs with the release key from secrets
+  and creates the GitHub Release that the in-app updater reads (`RELEASES_API` in `Updater.kt`).
+- Never change the signing key. Installed apps can only update to an APK signed with the same key.
 
 ## Conventions
 

@@ -21,6 +21,26 @@ to your own TorrServer.
 - **Status**: a pill in the corner shows the server, version and latency, re-checked every 15 s.
 - **Offline start**: the last library is cached and shown immediately; a banner says when the server is down.
 
+## Install and updates
+
+Download `TorrShelf-x.y.z.apk` from [Releases](https://github.com/qipkiller/torrshelf/releases) and install it
+(for example with `adb install`, or with a file manager on the TV).
+
+The app checks GitHub Releases on start (at most every 6 hours) and from **TorrServer → Приложение →
+Проверить обновления**. When a newer version exists, an amber "⬆ Обновление" pill appears on the home screen;
+it downloads the APK and opens the system installer. The first time, Android asks you to allow
+"install unknown apps" for TorrShelf.
+
+## Releases (maintainers)
+
+Push a tag `vX.Y.Z`. The `build` workflow signs the APK with the release key and publishes a GitHub Release.
+`versionCode` is derived from the tag (`X*10000 + Y*100 + Z`).
+
+These repository secrets are required: `KEYSTORE_BASE64` (the base64 of the `.jks`), `KEYSTORE_PASSWORD`,
+`KEY_ALIAS`, `KEY_PASSWORD`. Without them the tag build fails, so it never publishes a debug-signed release.
+Locally, the release key is read from `~/.android-keys/torrshelf-local.properties`
+(`TS_KEYSTORE`, `TS_KEYSTORE_PASSWORD`, `TS_KEY_ALIAS`, `TS_KEY_PASSWORD`).
+
 ## Build
 
 Requirements: JDK 17, Android SDK (platform 35, build-tools 35).
@@ -31,8 +51,12 @@ export JAVA_HOME=/path/to/jdk-17
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-The release build is signed with the debug key for now.
+Without the release key, the build is signed with the debug key. Such a build cannot update a released install.
 
 ## Status
 
-Early, private. Tested on a Xiaomi Mi TV (Android 11) with TorrServer MatriX.150.
+Early. Tested on a Xiaomi Mi TV (Android 11) with TorrServer MatriX.150.
+
+## License
+
+MIT
