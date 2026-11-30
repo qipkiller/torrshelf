@@ -34,13 +34,21 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 
 const val VIMU = "net.gtvbox.videoplayer"
 
 sealed interface Screen {
     data object Home : Screen
     data class Servers(val first: Boolean = false) : Screen
-    data class Details(val g: Group) : Screen
+    /** A film opened from a home row: [list] is that row, so ◀ ▶ walk through it. */
+    data class Details(val list: List<Group>, val i: Int) : Screen {
+        val g get() = list[i]
+    }
     data class Files(val g: Group, val v: Version) : Screen
 }
 
@@ -119,12 +127,15 @@ fun App() {
             groups == null -> Message("Загружаю…")
             groups!!.isEmpty() -> Offline(server, status, "В TorrServer пока нет торрентов. Добавь их через веб-интерфейс сервера (${server?.url}) или другим клиентом.",
                 onRetry = { reload++ }, onServers = openServers)
-            else -> Home(groups!!, lastKey, server, status, if (error != null) "Нет связи с сервером — показан сохранённый список" else null, openServers) { g ->
-                lastKey.value = g.key
-                stack = stack + Screen.Details(g)
+            else -> Home(groups!!, lastKey, server, status, if (error != null) "Нет связи с сервером — показан сохранённый список" else null, openServers) { list, i ->
+                lastKey.value = list[i].key
+                stack = stack + Screen.Details(list, i)
             }
         }
-        is Screen.Details -> Details(s.g) { v -> stack = stack + Screen.Files(s.g, v) }
+        is Screen.Details -> Details(s.list, s.i,
+            go = { j -> lastKey.value = s.list[j].key; stack = stack.dropLast(1) + Screen.Details(s.list, j) }) { v ->
+            stack = stack + Screen.Files(s.g, v)
+        }
         is Screen.Files -> Files(s.g, s.v)
     }
 }
@@ -162,7 +173,7 @@ fun Message(text: String, onClick: (() -> Unit)? = null) {
 
 @Composable
 fun Home(groups: List<Group>, lastKey: State<String?>, server: Server?, status: Probe?, banner: String?,
-         onServers: () -> Unit, open: (Group) -> Unit) {
+         onServers: () -> Unit, open: (List<Group>, Int) -> Unit) {
     val rows = buildList {
         add("Недавние" to groups.take(15))
         add("Сериалы" to groups.filter { it.isTv })
@@ -189,7 +200,7 @@ fun Home(groups: List<Group>, lastKey: State<String?>, server: Server?, status: 
                                 ri == 0 && i == 0 && lastKey.value == null -> Modifier.focusRequester(first)
                                 else -> Modifier
                             }
-                            Poster(g, mod, onFocus = { focused = g }) { open(g) }
+                            Poster(g, mod, onFocus = { focused = g }) { open(list, i) }
                             if (lastKey.value == g.key && ri == rowOf(rows, g)) LaunchedEffect(Unit) { runCatching { restore.requestFocus() } }
                         }
                     }
@@ -241,31 +252,62 @@ fun Poster(g: Group, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Uni
 }
 
 @Composable
-fun Details(g: Group, pick: (Version) -> Unit) {
-    val ctx = LocalContext.current
-    val first = remember { FocusRequester() }
-    Box(Modifier.fillMaxSize()) {
+fun Details(list: List<Group>, i: Int, go: (Int) -> Unit, pick: (Version) -> Unit) {
+    val g = list[i]
+    val prev = list.getOrNull(i - 1)
+    val next = list.getOrNull(i + 1)
+    val first = remember(g.key) { FocusRequester() }
+    Box(Modifier.fillMaxSize()
+        // ◀ ▶ switch to the neighbour film of the same home row; ▲ ▼ stay in the versions list.
+        .onPreviewKeyEvent { e ->
+            when {
+                e.type != KeyEventType.KeyDown -> false
+                e.key == Key.DirectionLeft -> { if (prev != null) go(i - 1); true }
+                e.key == Key.DirectionRight -> { if (next != null) go(i + 1); true }
+                else -> false
+            }
+        }) {
         if (g.backdrop != null) AsyncImage(g.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.25f))
-        Row(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
+        Row(Modifier.fillMaxSize().padding(start = 84.dp, end = 84.dp, top = 32.dp, bottom = 44.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
             if (g.poster != null) AsyncImage(g.poster, null, contentScale = ContentScale.Crop, modifier = Modifier.width(170.dp).aspectRatio(2f / 3f))
             Column(Modifier.weight(1f)) {
                 Text(g.name, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 Text(listOf(g.year, if (g.rating.isEmpty()) "" else "★ ${g.rating}", if (g.isTv) "сериал" else "фильм").filter { it.isNotEmpty() }.joinToString("  ·  "),
                     fontSize = 14.sp, color = Color(0xFFB8C7D9), modifier = Modifier.padding(vertical = 4.dp))
                 if (g.overview.isNotEmpty()) Text(g.overview, fontSize = 12.sp, color = Color(0xFF8A98A8), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Text(if (g.versions.size > 1) "Версии" else "Версия", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+                Text(if (g.versions.size > 1) "Версии · ${g.versions.size}" else "Версия", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    itemsIndexed(g.versions) { i, v ->
+                    itemsIndexed(g.versions, key = { _, v -> v.hash }) { vi, v ->
                         ListItem(selected = false, onClick = { pick(v) },
-                            modifier = if (i == 0) Modifier.focusRequester(first) else Modifier,
+                            modifier = if (vi == 0) Modifier.focusRequester(first) else Modifier,
                             headlineContent = { Text(v.quality.ifEmpty { "—" }, fontSize = 14.sp) },
                             supportingContent = { Text(cleanTitle(v.title), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) })
                     }
                 }
             }
         }
+        // Side hints: neighbour titles next to the arrows.
+        if (prev != null) SideHint("◀", prev.name, Modifier.align(Alignment.CenterStart))
+        if (next != null) SideHint("▶", next.name, Modifier.align(Alignment.CenterEnd), end = true)
+        // Bottom hint line.
+        Text(buildList {
+            if (g.versions.size > 1) add("▲▼ версия") 
+            add("OK — " + if (g.isTv) "серии" else "смотреть")
+            if (prev != null || next != null) add("◀ ▶ другие фильмы · ${i + 1} из ${list.size}")
+            add("Назад — к списку")
+        }.joinToString("     "), fontSize = 11.sp, color = DIM,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp))
     }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    LaunchedEffect(g.key) { runCatching { first.requestFocus() } }
+}
+
+@Composable
+fun SideHint(arrow: String, name: String, modifier: Modifier, end: Boolean = false) {
+    Column(modifier.width(84.dp).padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(arrow, fontSize = 22.sp, color = Color(0xAAE6EDF5))
+        Text(name, fontSize = 10.sp, color = DIM, maxLines = 4, overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center, lineHeight = 11.sp)
+    }
 }
 
 @Composable
