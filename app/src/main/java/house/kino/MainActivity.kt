@@ -267,46 +267,60 @@ fun Details(list: List<Group>, i: Int, go: (Int) -> Unit, pick: (Version) -> Uni
                 else -> false
             }
         }) {
-        if (g.backdrop != null) AsyncImage(g.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.25f))
-        Row(Modifier.fillMaxSize().padding(start = 84.dp, end = 84.dp, top = 32.dp, bottom = 44.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-            if (g.poster != null) AsyncImage(g.poster, null, contentScale = ContentScale.Crop, modifier = Modifier.width(170.dp).aspectRatio(2f / 3f))
-            Column(Modifier.weight(1f)) {
-                Text(g.name, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Text(listOf(g.year, if (g.rating.isEmpty()) "" else "★ ${g.rating}", if (g.isTv) "сериал" else "фильм").filter { it.isNotEmpty() }.joinToString("  ·  "),
-                    fontSize = 14.sp, color = Color(0xFFB8C7D9), modifier = Modifier.padding(vertical = 4.dp))
-                if (g.overview.isNotEmpty()) Text(g.overview, fontSize = 12.sp, color = Color(0xFF8A98A8), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Text(if (g.versions.size > 1) "Версии · ${g.versions.size}" else "Версия", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (g.backdrop != null) AsyncImage(g.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.22f))
+        // Layout: neighbour 0.6 · current film 1.8 · neighbour 0.6 (of 3).
+        Row(Modifier.fillMaxSize().padding(top = 28.dp, bottom = 40.dp)) {
+            Neighbour(prev, "◀", Modifier.weight(0.6f))
+            Column(Modifier.weight(1.8f).fillMaxHeight()
+                .background(Color(0xE60F1318), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                .padding(horizontal = 24.dp, vertical = 20.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    if (g.poster != null) AsyncImage(g.poster, null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.width(110.dp).aspectRatio(2f / 3f))
+                    Column(Modifier.weight(1f)) {
+                        Text(g.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(listOf(g.year, if (g.rating.isEmpty()) "" else "★ ${g.rating}", if (g.isTv) "сериал" else "фильм").filter { it.isNotEmpty() }.joinToString("  ·  "),
+                            fontSize = 13.sp, color = Color(0xFFB8C7D9), modifier = Modifier.padding(vertical = 4.dp))
+                        if (g.overview.isNotEmpty()) Text(g.overview, fontSize = 11.sp, color = DIM, maxLines = 5, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
+                    }
+                }
+                Text(if (g.versions.size > 1) "Версии · ${g.versions.size}" else "Версия", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     itemsIndexed(g.versions, key = { _, v -> v.hash }) { vi, v ->
                         ListItem(selected = false, onClick = { pick(v) },
                             modifier = if (vi == 0) Modifier.focusRequester(first) else Modifier,
-                            headlineContent = { Text(v.quality.ifEmpty { "—" }, fontSize = 14.sp) },
-                            supportingContent = { Text(cleanTitle(v.title), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) })
+                            headlineContent = { Text(v.quality.ifEmpty { "—" }, fontSize = 13.sp) },
+                            supportingContent = { Text(cleanTitle(v.title), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp) })
                     }
                 }
             }
+            Neighbour(next, "▶", Modifier.weight(0.6f))
         }
-        // Side hints: neighbour titles next to the arrows.
-        if (prev != null) SideHint("◀", prev.name, Modifier.align(Alignment.CenterStart))
-        if (next != null) SideHint("▶", next.name, Modifier.align(Alignment.CenterEnd), end = true)
-        // Bottom hint line.
         Text(buildList {
-            if (g.versions.size > 1) add("▲▼ версия") 
+            if (g.versions.size > 1) add("▲▼ версия")
             add("OK — " + if (g.isTv) "серии" else "смотреть")
             if (prev != null || next != null) add("◀ ▶ другие фильмы · ${i + 1} из ${list.size}")
             add("Назад — к списку")
         }.joinToString("     "), fontSize = 11.sp, color = DIM,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp))
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
     }
     LaunchedEffect(g.key) { runCatching { first.requestFocus() } }
 }
 
+/** Side preview of the previous / next film: dimmed poster, arrow and name. Empty space at the row's ends. */
 @Composable
-fun SideHint(arrow: String, name: String, modifier: Modifier, end: Boolean = false) {
-    Column(modifier.width(84.dp).padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(arrow, fontSize = 22.sp, color = Color(0xAAE6EDF5))
-        Text(name, fontSize = 10.sp, color = DIM, maxLines = 4, overflow = TextOverflow.Ellipsis,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center, lineHeight = 11.sp)
+fun Neighbour(g: Group?, arrow: String, modifier: Modifier) {
+    Box(modifier.fillMaxHeight(), contentAlignment = Alignment.Center) {
+        if (g == null) return@Box
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 18.dp).alpha(0.55f)) {
+            Box(Modifier.fillMaxWidth(0.8f).aspectRatio(2f / 3f).background(Color(0xFF171D25), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))) {
+                if (g.poster != null) AsyncImage(g.poster, g.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            Text(arrow, fontSize = 20.sp, modifier = Modifier.padding(top = 8.dp))
+            Text(g.name, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
     }
 }
 
