@@ -278,7 +278,9 @@ fun Poster(g: Group, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Uni
             .onFocusChanged { if (it.isFocused) onFocus() },
             shape = CardDefaults.shape(RoundedCornerShape(10.dp)),
             border = CardDefaults.border(focusedBorder = Border(BorderStroke(3.dp, AMBER), shape = RoundedCornerShape(10.dp))),
-            glow = CardDefaults.glow(focusedGlow = Glow(AMBER.copy(alpha = 0.5f), 18.dp))) {
+            // Small scale + tight glow: the focused poster must not cover its title underneath.
+            scale = CardDefaults.scale(focusedScale = 1.05f),
+            glow = CardDefaults.glow(focusedGlow = Glow(AMBER.copy(alpha = 0.35f), 8.dp))) {
             Box(Modifier.fillMaxSize().background(Color(0xFF171D25))) {
                 if (g.poster != null) AsyncImage(g.poster, g.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 else Text(g.name, Modifier.align(Alignment.Center).padding(8.dp), fontSize = 14.sp)
@@ -287,7 +289,7 @@ fun Poster(g: Group, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Uni
                 }
             }
         }
-        Text(g.name, fontSize = 11.sp, color = Color(0xFFB8C7D9), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+        Text(g.name, fontSize = 11.sp, color = Color(0xFFB8C7D9), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 14.dp))
     }
 }
 
