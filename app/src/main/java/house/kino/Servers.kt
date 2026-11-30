@@ -21,6 +21,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -60,20 +62,30 @@ fun StatusChip(server: Server?, p: Probe?, modifier: Modifier = Modifier, onClic
     }
 }
 
+/**
+ * TV text field. On focus the cursor jumps to the end, so with the TV keyboard you only append or erase the tail
+ * (e.g. the last octet of a prefilled IP) instead of retyping everything.
+ */
 @Composable
 fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier,
-          number: Boolean = false, password: Boolean = false, width: Int = 260) {
+          number: Boolean = false, ip: Boolean = false, password: Boolean = false, width: Int = 260) {
     var focused by remember { mutableStateOf(false) }
+    var tfv by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    if (tfv.text != value) tfv = TextFieldValue(value, TextRange(value.length))
     Column(modifier) {
         Text(label, fontSize = 11.sp, color = DIM, modifier = Modifier.padding(bottom = 3.dp))
         BasicTextField(
-            value = value, onValueChange = onChange, singleLine = true,
+            value = tfv, onValueChange = { tfv = it; if (it.text != value) onChange(it.text) }, singleLine = true,
             textStyle = TextStyle(color = Color(0xFFE6EDF5), fontSize = 15.sp),
             cursorBrush = SolidColor(AMBER),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(keyboardType = when {
-                number -> KeyboardType.Number; password -> KeyboardType.Password; else -> KeyboardType.Uri }),
-            modifier = Modifier.width(width.dp).onFocusChanged { focused = it.isFocused }
+                number -> KeyboardType.Number; ip -> KeyboardType.Decimal; password -> KeyboardType.Password; else -> KeyboardType.Uri }),
+            modifier = Modifier.width(width.dp)
+                .onFocusChanged {
+                    if (it.isFocused && !focused) tfv = tfv.copy(selection = TextRange(tfv.text.length))
+                    focused = it.isFocused
+                }
                 .background(Color(0xFF171D25), RoundedCornerShape(8.dp))
                 .border(2.dp, if (focused) AMBER else Color(0xFF26303C), RoundedCornerShape(8.dp))
                 .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -96,7 +108,16 @@ fun ServersScreen(first: Boolean, current: Server?, onChosen: (Server) -> Unit) 
     var progress by remember { mutableStateOf(0 to 0) }
     val found = remember { mutableStateListOf<Found>() }
     var scanDone by remember { mutableStateOf(false) }
-    var addr by remember { mutableStateOf("") }
+    val ips0 = remember { localIps(ctx) }
+    // Prefilled with this TV's network ("192.168.100."), so usually only the last number is typed.
+    var addr by remember { mutableStateOf(ips0.firstOrNull { !it.startsWith("127.") }?.substringBeforeLast('.')?.plus(".") ?: "") }
+    var mport by remember { mutableStateOf(DEFAULT_PORT.toString()) }
+    /** Puts a known URL into the manual form: host in one field, port in the other. */
+    fun fillForm(url: String) {
+        val hp = url.substringAfter("://").substringBefore('/')
+        addr = hp.substringBefore(':')
+        mport = hp.substringAfter(':', DEFAULT_PORT.toString())
+    }
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var formMsg by remember { mutableStateOf<Pair<String, Color>?>(null) }
@@ -123,7 +144,7 @@ fun ServersScreen(first: Boolean, current: Server?, onChosen: (Server) -> Unit) 
         scope.launch {
             when (val r = withContext(Dispatchers.IO) { probe(s.url, s.user, s.pass, 4000) }) {
                 is Probe.Ok -> { Prefs.use(ctx, s); onChosen(s) }
-                Probe.NeedAuth -> { addr = s.url; formMsg = "Сервер просит логин и пароль" to AMBER }
+                Probe.NeedAuth -> { fillForm(s.url); formMsg = "Сервер просит логин и пароль" to AMBER }
                 is Probe.Down -> formMsg = "Не отвечает: ${r.why}" to RED
             }
         }
@@ -175,7 +196,7 @@ fun ServersScreen(first: Boolean, current: Server?, onChosen: (Server) -> Unit) 
         items(found, key = { "f" + it.url }) { f ->
             val isLocal = f.url.contains("127.0.0.1")
             ListItem(selected = false, onClick = {
-                    if (f.needAuth) { addr = f.url; formMsg = "Сервер просит логин и пароль" to AMBER } else connect(Server(f.url))
+                    if (f.needAuth) { fillForm(f.url); formMsg = "Сервер просит логин и пароль" to AMBER } else connect(Server(f.url))
                 },
                 leadingContent = { Dot(if (f.needAuth) AMBER else GREEN) },
                 headlineContent = { Text(if (isLocal) "Этот телевизор" else f.url.substringAfter("://"), fontSize = 15.sp) },
@@ -185,12 +206,23 @@ fun ServersScreen(first: Boolean, current: Server?, onChosen: (Server) -> Unit) 
         item { Section("Вручную") }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
-                Field("Адрес (IP, IP:порт или URL)", addr, { addr = it }, width = 300)
-                Field("Логин (если есть)", user, { user = it }, width = 160)
-                Field("Пароль", pass, { pass = it }, password = true, width = 160)
+                Field("IP-адрес", addr, { v ->
+                    // "192.168.1.5:8091" typed or pasted into the address goes to the port field.
+                    val h = v.trim().removePrefix("http://").removePrefix("https://").substringBefore('/')
+                    if (h.count { it == ':' } == 1 && h.substringAfter(':').all { it.isDigit() } && h.substringAfter(':').isNotEmpty()) {
+                        addr = h.substringBefore(':'); mport = h.substringAfter(':').take(5)
+                    } else addr = v.trim()
+                }, ip = true, width = 240)
+                Field("Порт", mport, { v -> mport = v.filter { it.isDigit() }.take(5) }, number = true, width = 90)
+                Field("Логин (если есть)", user, { user = it }, width = 150)
+                Field("Пароль", pass, { pass = it }, password = true, width = 150)
                 Button(onClick = {
-                    if (addr.isBlank()) formMsg = "Введи адрес" to AMBER
-                    else connect(Server(normalizeUrl(addr, port.toIntOrNull() ?: DEFAULT_PORT), user.trim(), pass))
+                    val p = mport.toIntOrNull()?.takeIf { it in 1..65535 }
+                    when {
+                        addr.isBlank() || addr.endsWith(".") -> formMsg = "Допиши адрес" to AMBER
+                        p == null -> formMsg = "Порт: число от 1 до 65535" to AMBER
+                        else -> connect(Server("http://${addr.removePrefix("http://").removePrefix("https://").substringBefore('/')}:$p", user.trim(), pass))
+                    }
                 }) { Text("Подключить") }
             }
             formMsg?.let { (t, c) -> Text(t, color = c, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
