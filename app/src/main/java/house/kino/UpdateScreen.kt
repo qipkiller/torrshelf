@@ -30,7 +30,9 @@ fun UpdateScreen(r: Release) {
     fun install() {
         val f = file ?: return
         if (!canInstall(ctx)) {
-            msg = "Разреши TorrShelf устанавливать приложения: включи переключатель и вернись кнопкой «Назад»."
+            // Some TVs (Xiaomi with a second profile) list the app twice; only the entry of the current profile counts.
+            msg = "Разреши TorrShelf устанавливать приложения: включи переключатель и вернись кнопкой «Назад». " +
+                "Если «${ctx.applicationInfo.loadLabel(ctx.packageManager)}» в списке дважды, включи оба."
             if (!openInstallPermission(ctx)) msg = "Открой Настройки → Приложения → Специальный доступ → Установка неизвестных приложений → TorrShelf."
             return
         }
