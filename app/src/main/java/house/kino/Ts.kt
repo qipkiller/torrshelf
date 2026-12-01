@@ -84,6 +84,17 @@ private fun shortName(t: String): String {
     return first.replace(Regex("""\s*[(\[].*$"""), "").trim().ifEmpty { cleanTitle(t) }
 }
 
+/** Lower case, ё→е, punctuation to spaces: "Человек-паук: Новый день" -> "человек паук новый день". */
+fun normName(s: String) = s.lowercase().replace('ё', 'е').replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+
+/** All names of a release title: the "A / B / C" part before "(" or "[", up to a bare year; season / episode parts dropped. */
+fun altNames(title: String): Set<String> {
+    val head = cleanTitle(title).split(Regex("""\s[(\[]""")).first()
+    return head.split(" / ").takeWhile { !it.trim().matches(Regex("""\d{4}(-\d{4})?""")) }
+        .filterNot { Regex("""(?i)сезон|серии|season""").containsMatchIn(it) }
+        .map(::normName).filter { it.isNotEmpty() }.toSet()
+}
+
 /** Short quality label from a release title, plus a rank to sort versions (higher = better picture). */
 fun quality(title: String, size: Long): Pair<String, Int> {
     val t = title.lowercase()
@@ -130,7 +141,24 @@ fun parseGroups(json: String): List<Group> {
             cat = o.optString("category"),
         )
     }
-    return raws.groupBy { it.key }.map { (key, list) ->
+    // Torrents added without Lampa have no TMDB id. Attach them to a TMDB group of the same film when one of their
+    // names (Russian / original, "A / B" in the title) and the year match, so "300 спартанцев" is one poster.
+    val index = HashMap<String, MutableList<Pair<String, String>>>() // name -> (tmdb key, year)
+    raws.filter { it.key.startsWith("tmdb:") }.forEach { r ->
+        val m = r.movie
+        val y = (m?.optString("release_date")?.ifEmpty { null } ?: m?.optString("first_air_date") ?: "").take(4)
+        val ns = altNames(r.v.title) + listOf("title", "original_title", "name", "original_name")
+            .mapNotNull { k -> m?.optString(k)?.let(::normName)?.ifEmpty { null } }
+        ns.forEach { n -> index.getOrPut(n) { mutableListOf() }.let { l -> if (l.none { it.first == r.key }) l += r.key to y } }
+    }
+    fun attach(r: Raw): String {
+        if (r.key.startsWith("tmdb:")) return r.key
+        val y = Regex("""\b(19|20)\d{2}\b""").find(cleanTitle(r.v.title))?.value?.toInt()
+        val hits = altNames(r.v.title).flatMap { index[it].orEmpty() }.distinctBy { it.first }
+            .filter { (_, ty) -> y == null || ty.toIntOrNull()?.let { kotlin.math.abs(it - y) <= 1 } != false }
+        return hits.singleOrNull()?.first ?: r.key
+    }
+    return raws.groupBy { attach(it) }.map { (key, list) ->
         val m = list.firstNotNullOfOrNull { it.movie }
         val firstTitle = cleanTitle(list.first().v.title)
         val year = (m?.optString("release_date")?.ifEmpty { null } ?: m?.optString("first_air_date")?.ifEmpty { null })?.take(4)
@@ -140,7 +168,7 @@ fun parseGroups(json: String): List<Group> {
         val poster = m?.optString("poster_path")?.ifEmpty { null }?.let { TMDB_IMG + "w342" + it } ?: list.firstNotNullOfOrNull { it.v.poster }
         val backdrop = m?.optString("backdrop_path")?.ifEmpty { null }?.let { TMDB_IMG + "w1280" + it }
         val rating = m?.optDouble("vote_average", 0.0)?.takeIf { it > 0 }?.let { String.format("%.1f", it) } ?: ""
-        Group(key, list.first().name, year, poster, backdrop, m?.optString("overview") ?: "", rating, isTv,
+        Group(key, list.firstOrNull { it.movie != null }?.name ?: list.first().name, year, poster, backdrop, m?.optString("overview") ?: "", rating, isTv,
             list.map { it.v }.sortedWith(compareByDescending<Version> { it.rank }.thenBy { it.size }))
     }.sortedByDescending { it.latest }
 }
