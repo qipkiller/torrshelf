@@ -34,7 +34,7 @@ enum class Section(val icon: String, val title: String) {
 fun MenuShell(
     section: Section, onSection: (Section) -> Unit,
     server: Server?, status: Probe?, update: Release?,
-    onServers: () -> Unit, onUpdate: (Release) -> Unit,
+    onServers: () -> Unit, onUpdate: (Release) -> Unit, onExtras: () -> Unit, onDownloads: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val selectedFr = remember { FocusRequester() }
@@ -62,6 +62,14 @@ fun MenuShell(
                 leadingContent = { Text("⬆", fontSize = 16.sp, color = AMBER) },
                 supportingContent = { Text("версия ${update.version}", fontSize = 10.sp) },
                 colors = drawerColors()) { Text("Обновление", fontSize = 14.sp) }
+            if (Qbt.on) NavigationDrawerItem(selected = false, onClick = onDownloads,
+                leadingContent = { Text("⬇", fontSize = 16.sp, color = AMBER) },
+                colors = drawerColors()) { Text("Загрузки", fontSize = 14.sp) }
+            NavigationDrawerItem(selected = false, onClick = onExtras,
+                leadingContent = { Text("⚙", fontSize = 16.sp, color = SOFT) },
+                supportingContent = { Text(when { Qbt.on && Jf.on -> "подключены"; Qbt.on -> "Jellyfin не подключён"
+                    Jf.on -> "qBittorrent не подключён"; else -> "не настроено" }, fontSize = 10.sp, maxLines = 1) },
+                colors = drawerColors()) { Text("qBittorrent · Jellyfin", fontSize = 14.sp, maxLines = 1) }
             val (txt, c) = if (server == null) "не выбран" to RED else statusText(status)
             NavigationDrawerItem(selected = false, onClick = onServers,
                 leadingContent = { Box(Modifier.size(12.dp).background(c, CircleShape)) },
@@ -82,11 +90,12 @@ private fun drawerColors() = NavigationDrawerItemDefaults.colors(
 
 /** All series or all films as a poster grid; opening one gives ◀ ▶ over this same list. */
 @Composable
-fun GridScreen(title: String, list: List<Group>, lastKey: State<String?>, open: (List<Group>, Int) -> Unit) {
+fun GridScreen(title: String, list: List<Group>, lastKey: State<String?>, state: androidx.compose.foundation.lazy.grid.LazyGridState,
+               open: (List<Group>, Int) -> Unit) {
     val first = remember { FocusRequester() }
     Column(Modifier.fillMaxSize().background(BG).padding(start = 72.dp, top = 24.dp)) {
         RowTitle("$title · ${list.size}", Modifier.padding(bottom = 12.dp))
-        LazyVerticalGrid(columns = GridCells.Adaptive(108.dp), contentPadding = PaddingValues(top = 10.dp, end = 40.dp, bottom = 40.dp),
+        LazyVerticalGrid(state = state, columns = GridCells.Adaptive(108.dp), contentPadding = PaddingValues(top = 10.dp, end = 40.dp, bottom = 40.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             itemsIndexed(list, key = { _, g -> g.key }) { i, g ->
                 val restore = remember { FocusRequester() }
@@ -100,5 +109,10 @@ fun GridScreen(title: String, list: List<Group>, lastKey: State<String?>, open: 
             }
         }
     }
-    LaunchedEffect(title) { if (list.none { it.key == lastKey.value }) runCatching { first.requestFocus() } }
+    LaunchedEffect(title) {
+        val idx = list.indexOfFirst { it.key == lastKey.value }
+        if (idx < 0) runCatching { first.requestFocus() }
+        // ◀ ▶ on the film page may have moved past the visible part of the grid.
+        else if (state.layoutInfo.visibleItemsInfo.none { it.index == idx }) state.scrollToItem(idx)
+    }
 }

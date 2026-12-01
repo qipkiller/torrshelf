@@ -86,6 +86,42 @@ object Prefs {
         get() = sp(this).getInt("scan_port", DEFAULT_PORT)
         set(v) { sp(this).edit().putInt("scan_port", v).apply() }
 
+    /** Optional qBittorrent; null = not set up. */
+    fun qbt(ctx: Context): QbtConf? = runCatching {
+        val o = JSONObject(sp(ctx).getString("qbt", null) ?: return null)
+        QbtConf(o.getString("url"), o.optString("user"), o.optString("pass"), o.optString("catMovie"), o.optString("catTv"))
+    }.getOrNull()
+
+    fun setQbt(ctx: Context, c: QbtConf?) {
+        if (c == null) sp(ctx).edit().remove("qbt").apply()
+        else sp(ctx).edit().putString("qbt", JSONObject().put("url", c.url).put("user", c.user).put("pass", c.pass)
+            .put("catMovie", c.catMovie).put("catTv", c.catTv).toString()).apply()
+        Qbt.apply(c)
+    }
+
+    /** Optional Jellyfin; null = not set up. */
+    fun jf(ctx: Context): JfConf? = runCatching {
+        val o = JSONObject(sp(ctx).getString("jf", null) ?: return null)
+        JfConf(o.getString("url"), o.getString("token"), o.getString("userId"), o.optString("userName"), o.optString("server"))
+    }.getOrNull()
+
+    fun setJf(ctx: Context, c: JfConf?) {
+        if (c == null) sp(ctx).edit().remove("jf").apply()
+        else sp(ctx).edit().putString("jf", JSONObject().put("url", c.url).put("token", c.token).put("userId", c.userId)
+            .put("userName", c.userName).put("server", c.server).toString()).apply()
+        Jf.apply(c)
+    }
+
+    /** Loads the optional integrations into Qbt / Jf; Jellyfin needs a stable device id per install. */
+    fun applyExtras(ctx: Context) {
+        val id = sp(ctx).getString("device_id", null) ?: java.util.UUID.randomUUID().toString().also {
+            sp(ctx).edit().putString("device_id", it).apply()
+        }
+        Jf.deviceId = id
+        Qbt.apply(qbt(ctx))
+        Jf.apply(jf(ctx))
+    }
+
     fun cache(ctx: Context, url: String): String? = sp(ctx).getString("cache:$url", null)
     fun putCache(ctx: Context, url: String, json: String) { sp(ctx).edit().putString("cache:$url", json).apply() }
 }

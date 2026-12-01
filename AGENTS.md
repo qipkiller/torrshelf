@@ -22,6 +22,10 @@ No DI, no navigation library, no ViewModels: state lives in composables, navigat
 | `MainActivity.kt` | `App()` state and navigation, Home rows, Details carousel, Files (episodes), `play()` |
 | `Updater.kt`, `UpdateScreen.kt` | GitHub Releases check, APK download, install permission, system installer |
 | `Menu.kt` | Side menu (`NavigationDrawer`: sections, server status, update) and the Series / Films poster grid |
+| `Qbt.kt` | Optional qBittorrent WebUI client (`QbtClient`: SID login, add by infohash, states, categories, free space), `object Qbt` holds the configured one, `probeQbt` |
+| `Jf.kt` | Optional Jellyfin: Quick Connect login, library index (`JfLib.find` by file name, TMDB id), direct stream URL, UDP discovery, `probeJf` |
+| `Downloads.kt` | Downloads screen (all qBittorrent torrents, live progress), `TorrentPanel` (details, watch, pause/resume, delete), `DiskDialog` behind the "⬇ Скачать на диск" button on a film page, `launchPlayer` |
+| `Extras.kt` | "Загрузка на диск" screen: set up / remove qBittorrent and Jellyfin independently |
 | `Style.kt` | Colours, quality `Badge`s, list row colours/borders, `HintBar` / `KeyHint`, `RowTitle` |
 
 ## Build and run
@@ -78,7 +82,25 @@ single-file film starts playback and marks it watched on the server.
 - `POST /viewed {"action":"list"|"set","hash":..,"file_index":..}` holds watched marks shared by all clients.
 - Stream URL: `/stream/<file name>?link=<hash>&index=<id>&play`. External players cannot ask for a password,
   so basic auth goes into the URL (`http://user:pass@host:port`).
-- The app only uses list / get / add / stat / viewed. It must not delete torrents.
+- The app only uses list / get / add / stat / viewed. It must not delete TorrServer torrents.
+
+## qBittorrent / Jellyfin (optional)
+
+Rule: both integrations are optional and independent, and the app is public. Never assume the author's setup
+(hosts, ports, categories, folder layout, Docker mounts). With nothing configured, the app must look and behave
+as without them: no badges, no long-press hint.
+
+- Link between a TorrServer version and a qBittorrent download is the infohash (same hash in both, compare lower-case).
+- Download = `POST /api/v2/torrents/add` with `magnet:?xt=urn:btih:<hash>` (peers via DHT), tag `torrshelf`,
+  category only if the user picked one. Login is optional (WebUI may whitelist the subnet); send `Referer`/`Origin`
+  for CSRF. Free-space guard: keep 10 GB after the download. Pause / resume (`stop`/`start` on qBittorrent 5, `pause`/`resume`
+  before) and delete only from an explicit action on the downloads panel; delete asks again and offers "only from the list"
+  or "with files". TorrServer torrents are never deleted.
+- Jellyfin login is Quick Connect only (`POST /QuickConnect/Initiate`, poll `/QuickConnect/Connect`,
+  `POST /Users/AuthenticateWithQuickConnect`). Header `Authorization: MediaBrowser Client=…, DeviceId=…, Token=…`.
+- Matching a file to a Jellyfin item: by file name (mount paths differ per setup), ambiguous names narrowed by
+  parent folders; single-file films also by TMDB id. No match = play from TorrServer as before.
+- Playback from disk: `/Videos/<id>/stream?static=true&api_key=<token>` to the same external player.
 
 ## Releases
 

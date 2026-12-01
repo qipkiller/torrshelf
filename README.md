@@ -20,6 +20,15 @@ to your own TorrServer.
   chosen port (default `8090`); manual entry with separate IP / port fields and optional basic auth.
 - **Status**: a pill in the corner shows the server, version and latency, re-checked every 15 s.
 - **Offline start**: the last library is cached and shown immediately; a banner says when the server is down.
+- **Download to disk (optional)**: if you run qBittorrent, connect it in **⬇ Загрузка на диск** (address, port,
+  WebUI login if it asks for one, optional categories for films and series). On a film page, **⬇ Скачать на диск**
+  sends the chosen version (same torrent, by infohash) to qBittorrent; the button and the version show `⬇ 37%`,
+  then `💾 на диске`. **Загрузки** in the side menu lists all qBittorrent torrents with speed, time left, seeds and
+  folder; OK opens a panel to watch, pause / resume or delete (from the list only, or with files).
+- **Play from disk (optional)**: connect Jellyfin there too (login with Quick Connect: a code you approve in any
+  Jellyfin client). When Jellyfin has the file, OK plays it from Jellyfin (direct stream, no transcoding) in the
+  same player instead of the torrent. Works with or without qBittorrent; for downloads to show up, the download
+  folder has to be part of a Jellyfin library.
 
 ## Install and updates
 

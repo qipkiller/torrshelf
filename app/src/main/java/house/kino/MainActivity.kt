@@ -34,6 +34,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -59,6 +60,42 @@ sealed interface Screen {
         val g get() = list[i]
     }
     data class Files(val g: Group, val v: Version) : Screen
+    data object Extras : Screen
+    data object Downloads : Screen
+}
+
+/** Group keys that have something on disk (finished qBittorrent download or the film / series in Jellyfin). */
+val LocalDisk = compositionLocalOf { emptySet<String>() }
+
+/** Keys of groups with a finished qBittorrent download or a TMDB match in Jellyfin; empty when neither is set up. */
+fun diskKeys(groups: List<Group>): Set<String> {
+    val dl = Qbt.client?.let { c -> runCatching { c.states() }.getOrNull() }
+    val lib = runCatching { Jf.library() }.getOrNull()
+    if (dl == null && lib == null) return emptySet()
+    return groups.filter { g ->
+        val tmdb = g.key.removePrefix("tmdb:").takeIf { g.key.startsWith("tmdb:") }
+        g.versions.any { dl?.get(it.hash.lowercase())?.done == true } ||
+            (tmdb != null && lib != null && (lib.movieByTmdb.containsKey(tmdb) || tmdb in lib.seriesTmdb))
+    }.map { it.key }.toSet()
+}
+
+/**
+ * Where to play [f] from: Jellyfin (file already on disk) when it is set up and has this file, else TorrServer.
+ * Returns the URL and an optional note for a toast.
+ */
+fun sourceFor(g: Group, v: Version, f: VFile): Pair<String, String?> {
+    val done = Qbt.client?.let { c -> runCatching { c.states()[v.hash.lowercase()] }.getOrNull() }?.done == true
+    if (Jf.on) {
+        val tmdb = g.key.removePrefix("tmdb:").takeIf { g.key.startsWith("tmdb:") && !g.isTv }
+        fun look(force: Boolean) = runCatching { Jf.library(force) }.getOrNull()?.let { lib ->
+            lib.find(f.path) ?: tmdb?.let { lib.movieByTmdb[it] }
+        }
+        // A download that has just finished may be newer than the cached library index.
+        val id = look(false) ?: if (done) look(true) else null
+        if (id != null) return Jf.streamUrl(id) to "С диска (Jellyfin)"
+        if (done) return streamUrl(v.hash, f) to "Jellyfin пока не видит скачанный файл — проверь, что папка загрузок входит в его библиотеку"
+    }
+    return streamUrl(v.hash, f) to null
 }
 
 class MainActivity : ComponentActivity() {
@@ -72,14 +109,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-fun play(ctx: android.content.Context, g: Group, v: Version, f: VFile) {
-    val i = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(streamUrl(v.hash, f)), "video/*")
-        .putExtra("forcename", f.name).putExtra("title", g.name)
-    val vimu = runCatching { ctx.packageManager.getPackageInfo(VIMU, 0) }.isSuccess
-    if (vimu) i.setPackage(VIMU)
-    try { ctx.startActivity(i) } catch (e: Exception) {
-        Toast.makeText(ctx, "Нет плеера: ${e.message}", Toast.LENGTH_LONG).show()
-    }
+suspend fun play(ctx: android.content.Context, g: Group, v: Version, f: VFile) {
+    val (url, note) = withContext(Dispatchers.IO) { sourceFor(g, v, f) }
+    if (note != null) Toast.makeText(ctx, note, Toast.LENGTH_LONG).show()
+    launchPlayer(ctx, url, g.name, f.name)
 }
 
 @Composable
@@ -93,8 +126,14 @@ fun App() {
     var reload by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf<Probe?>(null) }
     val lastKey = remember { mutableStateOf<String?>(null) }
+    // Scroll positions survive opening a film, so Back lands on the same poster in the same row.
+    val homeNav = remember { HomeNav() }
+    val gridStates = remember { mutableMapOf<Section, androidx.compose.foundation.lazy.grid.LazyGridState>() }
     var update by remember { mutableStateOf<Release?>(null) }
     var section by remember { mutableStateOf(Section.Home) }
+    remember { Prefs.applyExtras(ctx) }
+    var extrasRev by remember { mutableIntStateOf(0) }
+    var disk by remember { mutableStateOf(emptySet<String>()) }
 
     // Updates: GitHub releases, checked on start at most every 6 h.
     LaunchedEffect(Unit) {
@@ -117,6 +156,11 @@ fun App() {
             }
             .onFailure { error = if (it is AuthException) "сервер просит логин и пароль" else (it.message ?: it.toString()) }
     }
+    // On-disk marks for posters: refreshed with the library and after the download settings change.
+    LaunchedEffect(groups, extrasRev) {
+        val g = groups ?: return@LaunchedEffect
+        disk = if (!Qbt.on && !Jf.on) emptySet() else withContext(Dispatchers.IO) { diskKeys(g) }
+    }
     // Availability: ping /echo every 15 s; reload the library when the server comes back.
     LaunchedEffect(server) {
         val s = server ?: return@LaunchedEffect
@@ -133,8 +177,13 @@ fun App() {
         if (stack.size > 1) stack = stack.dropLast(1) else { section = Section.Home; lastKey.value = null }
     }
     val openServers = { stack = stack + Screen.Servers() }
+    val openExtras = { stack = stack + Screen.Extras }
+    val openDownloads = { stack = stack + Screen.Downloads }
 
+    CompositionLocalProvider(LocalDisk provides disk) {
     when (val s = stack.last()) {
+        Screen.Extras -> ExtrasScreen(server) { extrasRev++ }
+        Screen.Downloads -> DownloadsScreen(groups.orEmpty()) { g, v -> stack = stack + Screen.Files(g, v) }
         is Screen.Update -> UpdateScreen(s.r)
         is Screen.Servers -> ServersScreen(s.first, server, onUpdate = { r -> update = r; stack = stack + Screen.Update(r) }) { chosen ->
             if (chosen != server) { groups = null; lastKey.value = null; fromCache = false }
@@ -150,12 +199,14 @@ fun App() {
             else -> {
                 val openFilm: (List<Group>, Int) -> Unit = { list, i -> lastKey.value = list[i].key; stack = stack + Screen.Details(list, i) }
                 val onUpd: (Release) -> Unit = { r -> stack = stack + Screen.Update(r) }
-                MenuShell(section, { section = it }, server, status, update, openServers, onUpd) {
+                MenuShell(section, { section = it }, server, status, update, openServers, onUpd, openExtras, openDownloads) {
                     when (section) {
-                        Section.Home -> Home(groups!!, lastKey, server, status,
+                        Section.Home -> Home(groups!!, lastKey, homeNav, server, status,
                             if (error != null) "Нет связи с сервером — показан сохранённый список" else null, openServers, update, onUpd, openFilm)
-                        Section.Series -> GridScreen("Сериалы", groups!!.filter { it.isTv }, lastKey, openFilm)
-                        Section.Films -> GridScreen("Фильмы", groups!!.filter { !it.isTv }, lastKey, openFilm)
+                        Section.Series -> GridScreen("Сериалы", groups!!.filter { it.isTv }, lastKey,
+                            gridStates.getOrPut(Section.Series) { androidx.compose.foundation.lazy.grid.LazyGridState() }, openFilm)
+                        Section.Films -> GridScreen("Фильмы", groups!!.filter { !it.isTv }, lastKey,
+                            gridStates.getOrPut(Section.Films) { androidx.compose.foundation.lazy.grid.LazyGridState() }, openFilm)
                     }
                 }
             }
@@ -165,6 +216,7 @@ fun App() {
             stack = stack + Screen.Files(s.g, v)
         }
         is Screen.Files -> Files(s.g, s.v)
+    }
     }
 }
 
@@ -200,7 +252,7 @@ fun Message(text: String, onClick: (() -> Unit)? = null) {
 }
 
 @Composable
-fun Home(groups: List<Group>, lastKey: State<String?>, server: Server?, status: Probe?, banner: String?,
+fun Home(groups: List<Group>, lastKey: State<String?>, nav: HomeNav, server: Server?, status: Probe?, banner: String?,
          onServers: () -> Unit, update: Release?, onUpdate: (Release) -> Unit, open: (List<Group>, Int) -> Unit) {
     val rows = buildList {
         add("Недавние" to groups.take(15))
@@ -209,6 +261,18 @@ fun Home(groups: List<Group>, lastKey: State<String?>, server: Server?, status: 
     }.filter { it.second.isNotEmpty() }
     val first = remember { FocusRequester() }
     var focused by remember { mutableStateOf<Group?>(null) }
+    // Row to return to: the one the film was opened from (a film can be in "Недавние" and in "Фильмы").
+    val target = lastKey.value?.let { k -> nav.lastRow?.takeIf { r -> rows.getOrNull(r)?.second?.any { it.key == k } == true }
+        ?: rows.indexOfFirst { r -> r.second.any { it.key == k } } } ?: -1
+    // ◀ ▶ on the film page may have moved to a poster that is scrolled out: bring row and poster into view first,
+    // so the poster is composed and can take focus.
+    LaunchedEffect(Unit) {
+        if (target < 0) return@LaunchedEffect
+        val idx = rows[target].second.indexOfFirst { it.key == lastKey.value }
+        if (nav.col.layoutInfo.visibleItemsInfo.none { it.index == target }) nav.col.scrollToItem(target)
+        val rs = nav.row(target)
+        if (rs.layoutInfo.visibleItemsInfo.none { it.index == idx }) rs.scrollToItem((idx - 1).coerceAtLeast(0))
+    }
     Column(Modifier.fillMaxSize()) {
         Box {
             Header(focused ?: groups.firstOrNull())
@@ -224,30 +288,41 @@ fun Home(groups: List<Group>, lastKey: State<String?>, server: Server?, status: 
             if (banner != null) Text(banner, fontSize = 12.sp, color = Color(0xFFEF5350),
                 modifier = Modifier.align(Alignment.TopStart).padding(start = 72.dp, top = 22.dp))
         }
-        LazyColumn(contentPadding = PaddingValues(bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        LazyColumn(state = nav.col, contentPadding = PaddingValues(bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             itemsIndexed(rows) { ri, (title, list) ->
                 Column {
                     RowTitle(title, Modifier.padding(start = 72.dp, bottom = 8.dp))
-                    LazyRow(contentPadding = PaddingValues(start = 72.dp, end = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LazyRow(state = nav.row(ri), contentPadding = PaddingValues(start = 72.dp, end = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         itemsIndexed(list, key = { _, g -> g.key }) { i, g ->
                             val restore = remember { FocusRequester() }
                             val mod = when {
-                                lastKey.value == g.key && ri == rowOf(rows, g) -> Modifier.focusRequester(restore)
+                                lastKey.value == g.key && ri == target -> Modifier.focusRequester(restore)
                                 ri == 0 && i == 0 && lastKey.value == null -> Modifier.focusRequester(first)
                                 else -> Modifier
                             }
-                            Poster(g, mod, onFocus = { focused = g }) { open(list, i) }
-                            if (lastKey.value == g.key && ri == rowOf(rows, g)) LaunchedEffect(Unit) { runCatching { restore.requestFocus() } }
+                            Poster(g, mod, onFocus = { focused = g }) { nav.lastRow = ri; open(list, i) }
+                            if (lastKey.value == g.key && ri == target) LaunchedEffect(Unit) { runCatching { restore.requestFocus() } }
                         }
                     }
                 }
             }
         }
     }
-    LaunchedEffect(Unit) { if (lastKey.value == null) runCatching { first.requestFocus() } }
+    LaunchedEffect(Unit) {
+        if (lastKey.value == null) {
+            nav.col.scrollToItem(0); nav.row(0).scrollToItem(0)
+            runCatching { first.requestFocus() }
+        }
+    }
 }
 
-private fun rowOf(rows: List<Pair<String, List<Group>>>, g: Group) = rows.indexOfFirst { r -> r.second.any { it.key == g.key } }
+/** Home scroll state kept by App while a film page is open. */
+class HomeNav {
+    val col = androidx.compose.foundation.lazy.LazyListState()
+    private val rows = mutableMapOf<Int, androidx.compose.foundation.lazy.LazyListState>()
+    fun row(i: Int) = rows.getOrPut(i) { androidx.compose.foundation.lazy.LazyListState() }
+    var lastRow: Int? = null
+}
 
 @Composable
 fun Header(g: Group?) {
@@ -284,6 +359,8 @@ fun Poster(g: Group, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Uni
             Box(Modifier.fillMaxSize().background(Color(0xFF171D25))) {
                 if (g.poster != null) AsyncImage(g.poster, g.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 else Text(g.name, Modifier.align(Alignment.Center).padding(8.dp), fontSize = 14.sp)
+                if (g.key in LocalDisk.current) Text("💾", fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                    .background(Color(0xCC000000), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
                 if (g.versions.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).background(Color(0xCC000000), androidx.compose.foundation.shape.RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp)) {
                     Text("×${g.versions.size}", fontSize = 13.sp, color = Color(0xFFFFB300), fontWeight = FontWeight.Bold)
                 }
@@ -296,6 +373,16 @@ fun Poster(g: Group, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Uni
 @Composable
 fun Details(list: List<Group>, i: Int, go: (Int) -> Unit, pick: (Version) -> Unit) {
     var dir by remember { mutableIntStateOf(1) }
+    // qBittorrent download state of the versions (only when qBittorrent is set up), refreshed every 10 s.
+    var dl by remember { mutableStateOf(emptyMap<String, Dl>()) }
+    var rev by remember { mutableIntStateOf(0) }
+    var ask by remember { mutableStateOf(false) }
+    if (Qbt.on) LaunchedEffect(rev) {
+        while (true) {
+            Qbt.client?.let { c -> withContext(Dispatchers.IO) { runCatching { c.states() } }.onSuccess { dl = it } }
+            delay(10_000)
+        }
+    }
     Box(Modifier.fillMaxSize().background(BG)
         // ◀ ▶ switch to the neighbour film of the same home row; ▲ ▼ stay in the versions list.
         .onPreviewKeyEvent { e ->
@@ -317,21 +404,23 @@ fun Details(list: List<Group>, i: Int, go: (Int) -> Unit, pick: (Version) -> Uni
             (slideInHorizontally(tween(320)) { w -> dir * w / 5 } + fadeIn(tween(320))) togetherWith
                 (slideOutHorizontally(tween(320)) { w -> -dir * w / 5 } + fadeOut(tween(200)))
         }, label = "film") { idx ->
-            DetailsPage(list, idx, pick)
+            DetailsPage(list, idx, dl, pick) { ask = true }
         }
 
         val g = list[i]
         HintBar(buildList {
             if (g.versions.size > 1) add("▲▼" to "версия")
             add("OK" to if (g.isTv) "серии" else "смотреть")
+            if (Qbt.on) add("▲" to "скачать на диск")
             if (list.size > 1) add("◀ ▶" to "другие фильмы · ${i + 1} из ${list.size}")
             add("Назад" to "к списку")
         }, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
     }
+    if (ask) DiskDialog(list[i], dl, onChanged = { rev++ }, open = pick) { ask = false }
 }
 
 @Composable
-private fun DetailsPage(list: List<Group>, i: Int, pick: (Version) -> Unit) {
+private fun DetailsPage(list: List<Group>, i: Int, dl: Map<String, Dl>, pick: (Version) -> Unit, download: () -> Unit) {
     val g = list[i]
     val first = remember(g.key) { FocusRequester() }
     // Layout: neighbour 0.6 · current film 1.8 · neighbour 0.6 (of 3).
@@ -359,13 +448,27 @@ private fun DetailsPage(list: List<Group>, i: Int, pick: (Version) -> Unit) {
                         Text(if (g.isTv) "СЕРИАЛ" else "ФИЛЬМ", fontSize = 10.sp, letterSpacing = 1.5.sp, color = SOFT,
                             modifier = Modifier.border(1.dp, Color(0x55B8C4D3), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
                     }
-                    if (g.overview.isNotEmpty()) Text(g.overview, fontSize = 11.sp, color = DIM, maxLines = 5, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
+                    if (g.overview.isNotEmpty()) Text(g.overview, fontSize = 11.sp, color = DIM, maxLines = if (Qbt.on) 3 else 5, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
+                    if (Qbt.on) {
+                        // Summary of this film's downloads on the button itself.
+                        val st = g.versions.mapNotNull { dl[it.hash.lowercase()] }
+                        val label = when {
+                            st.any { it.done } -> "💾 На диске"
+                            st.isNotEmpty() -> dlLabel(st.maxBy { it.progress }) + " · загрузка"
+                            else -> "⬇ Скачать на диск"
+                        }
+                        Button(onClick = download, modifier = Modifier.padding(top = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) { Text(label, fontSize = 13.sp) }
+                    }
                 }
             }
             RowTitle(if (g.versions.size > 1) "Версии · ${g.versions.size}" else "Версия", Modifier.padding(top = 14.dp, bottom = 6.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 itemsIndexed(g.versions, key = { _, v -> v.hash }) { vi, v ->
+                    val st = dl[v.hash.lowercase()]
                     ListItem(selected = false, onClick = { pick(v) },
+                        trailingContent = st?.let { d -> { Text(dlLabel(d), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            color = if (d.done) GREEN else if (d.error) RED else AMBER) } },
                         modifier = if (vi == 0) Modifier.focusRequester(first) else Modifier,
                         colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
                         headlineContent = { Badges(v.quality.ifEmpty { "—" }) },
@@ -404,6 +507,7 @@ fun Files(g: Group, v: Version) {
     var viewed by remember { mutableStateOf(emptySet<Int>()) }
     var err by remember { mutableStateOf<String?>(null) }
     var autoPlayed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(v.hash) {
         runCatching { withContext(Dispatchers.IO) { loadFiles(v.hash) to loadViewed(v.hash) } }
             .onSuccess { (f, w) -> files = f; viewed = w }
@@ -453,7 +557,7 @@ fun Files(g: Group, v: Version) {
                         ListItem(selected = false, onClick = {
                             viewed = viewed + f.id
                             Thread { setViewed(v.hash, f.id) }.start()
-                            play(ctx, g, v, f)
+                            scope.launch { play(ctx, g, v, f) }
                         }, modifier = if (i == next) Modifier.focusRequester(fr) else Modifier,
                             colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
                             headlineContent = { Text(ep ?: f.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (seen) DIM else TEXT) },
