@@ -14,8 +14,8 @@
         </intent>
     </queries>
     <application
-        android:label="Кино"
-        android:icon="@drawable/banner"
+        android:label="TorrShelf"
+        android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/banner"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
