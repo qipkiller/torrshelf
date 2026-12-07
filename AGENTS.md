@@ -23,7 +23,7 @@ No DI, no navigation library, no ViewModels: state lives in composables, navigat
 | `Updater.kt`, `UpdateScreen.kt` | GitHub Releases check, APK download, install permission, system installer |
 | `Menu.kt` | Side menu (`NavigationDrawer`: sections, server status, update) and the Series / Films poster grid |
 | `Qbt.kt` | Optional qBittorrent WebUI client (`QbtClient`: SID login, add by infohash, states, categories, free space), `object Qbt` holds the configured one, `probeQbt` |
-| `Jf.kt` | Optional Jellyfin: Quick Connect login, library index (`JfLib.find` by file name, TMDB id), direct stream URL, UDP discovery, `probeJf` |
+| `Jf.kt` | Optional Jellyfin: Quick Connect login, library index (`JfLib.find` by file name, `JfLib.match` by TMDB id or name + year), episodes, images, direct stream URL, UDP discovery, `probeJf` |
 | `Downloads.kt` | Downloads screen (all qBittorrent torrents, live progress), `TorrentPanel` (details, watch, pause/resume, delete), `DiskDialog` behind the "⬇ Скачать на диск" button on a film page, `launchPlayer` |
 | `Extras.kt` | "Загрузка на диск" screen: set up / remove qBittorrent and Jellyfin independently |
 | `Style.kt` | Colours, quality `Badge`s, list row colours/borders, `HintBar` / `KeyHint`, `RowTitle` |
@@ -101,6 +101,11 @@ as without them: no badges, no long-press hint.
 - Matching a file to a Jellyfin item: by file name (mount paths differ per setup), ambiguous names narrowed by
   parent folders; single-file films also by TMDB id. No match = play from TorrServer as before.
 - Playback from disk: `/Videos/<id>/stream?static=true&api_key=<token>` to the same external player.
+- Film / series level match (`JfLib.match`): TMDB id, else one of the release names (`altNames`) plus year ±1 against
+  Jellyfin `Name` / `OriginalTitle` / `ProductionYear`; ambiguous = no match. It drives the 💾 badge and single-file films.
+- Home row "На диске" (only with Jellyfin set up): Jellyfin films and series newest first (`DateCreated`), shown as their
+  TorrServer group when matched, else as a Jellyfin-only group (key `jf:<id>`, one synthetic version `jf:<id>`). Those
+  have no TorrServer torrent: no download button; a film plays straight from disk, a series lists `/Shows/<id>/Episodes`.
 
 ## Releases
 
