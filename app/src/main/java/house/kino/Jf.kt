@@ -18,8 +18,34 @@ data class JfConf(val url: String, val token: String, val userId: String, val us
 class JfAuthException : Exception("Jellyfin: вход устарел, войди заново")
 class JfQuickConnectOff : Exception("В Jellyfin выключен Quick Connect")
 
-/** What the Jellyfin library holds: items by lower-case file name (id, full path) and by TMDB id (films and series). */
-class JfLib(val byFile: Map<String, List<Pair<String, String>>>, val movieByTmdb: Map<String, String>, val seriesTmdb: Set<String>) {
+/** A film or a series in Jellyfin. [names] are normalised (title and original title), [added] is epoch seconds. */
+data class JfItem(val id: String, val tv: Boolean, val name: String, val year: String, val tmdb: String?, val overview: String,
+                  val rating: String, val added: Long, val names: Set<String>)
+
+/** One episode of a Jellyfin series. */
+data class JfEpisode(val id: String, val name: String, val season: Int?, val number: Int?, val played: Boolean)
+
+/**
+ * What the Jellyfin library holds: items by lower-case file name (id, full path), by TMDB id (films and series),
+ * and the films / series themselves ([items]) for matching by name and year and for the "На диске" row.
+ */
+class JfLib(val byFile: Map<String, List<Pair<String, String>>>, val movieByTmdb: Map<String, String>, val seriesTmdb: Set<String>,
+            val items: List<JfItem> = emptyList()) {
+    /**
+     * The Jellyfin film / series of a TorrServer group: by TMDB id, else by one of the release names plus the year
+     * (±1, release years differ between sources). Torrents added without Lampa have no TMDB id, and a film downloaded
+     * elsewhere is a different torrent, so the name is the only link. Ambiguous = null.
+     */
+    fun match(g: Group): JfItem? {
+        if (g.key.startsWith("jf:")) return items.firstOrNull { "jf:" + it.id == g.key }
+        val pool = items.filter { it.tv == g.isTv }
+        g.key.removePrefix("tmdb:").takeIf { g.key.startsWith("tmdb:") }?.let { t -> pool.firstOrNull { it.tmdb == t }?.let { return it } }
+        val names = g.versions.flatMap { altNames(it.title) }.toSet() + normName(g.name)
+        val y = g.year.toIntOrNull()
+        return pool.filter { it.names.any { n -> n in names } &&
+            (y == null || it.year.toIntOrNull()?.let { iy -> kotlin.math.abs(iy - y) <= 1 } != false) }.singleOrNull()
+    }
+
     /**
      * Item id for a torrent file path like "Show.S01/01.mkv". Names such as "01.mkv" repeat between series,
      * so several candidates are narrowed by the parent folders; still ambiguous = null (play from the torrent).
@@ -72,8 +98,8 @@ object Jf {
     fun library(force: Boolean = false): JfLib? {
         val c = conf ?: return null
         lib?.let { if (!force && System.currentTimeMillis() - libAt < 60_000) return it }
-        val q = "/Items?userId=${c.userId}&Recursive=true&IncludeItemTypes=Movie,Series,Episode&Fields=Path,ProviderIds" +
-            "&EnableImages=false&EnableUserData=false"
+        val q = "/Items?userId=${c.userId}&Recursive=true&IncludeItemTypes=Movie,Series,Episode" +
+            "&Fields=Path,ProviderIds,OriginalTitle,DateCreated&EnableImages=false&EnableUserData=false"
         val (code, body) = req(c.url, q, token = c.token, timeout = 20000)
         if (code == 401) throw JfAuthException()
         if (code != 200) throw Exception("Jellyfin: HTTP $code")
@@ -81,6 +107,7 @@ object Jf {
         val byFile = HashMap<String, MutableList<Pair<String, String>>>()
         val movies = HashMap<String, String>()
         val series = HashSet<String>()
+        val titles = mutableListOf<JfItem>()
         for (i in 0 until (items?.length() ?: 0)) {
             val o = items!!.getJSONObject(i)
             val id = o.optString("Id")
@@ -89,10 +116,43 @@ object Jf {
                 "Movie" -> tmdb?.let { movies[it] = id }
                 "Series" -> tmdb?.let { series += it }
             }
+            if (o.optString("Type") in setOf("Movie", "Series")) {
+                val name = o.optString("Name")
+                titles += JfItem(id, o.optString("Type") == "Series", name, o.optInt("ProductionYear", 0).takeIf { it > 0 }?.toString() ?: "",
+                    tmdb, "", o.optDouble("CommunityRating", 0.0).takeIf { it > 0 }?.let { String.format("%.1f", it) } ?: "",
+                    parseJfDate(o.optString("DateCreated")),
+                    setOf(normName(name), normName(o.optString("OriginalTitle"))).filter { it.isNotEmpty() }.toSet())
+            }
             val path = o.optString("Path")
             if (path.isNotEmpty() && o.optString("Type") != "Series") byFile.getOrPut(fileName(path).lowercase()) { mutableListOf() } += id to path
         }
-        return JfLib(byFile, movies, series).also { lib = it; libAt = System.currentTimeMillis() }
+        return JfLib(byFile, movies, series, titles).also { lib = it; libAt = System.currentTimeMillis() }
+    }
+
+    /** Overview of one film / series (not in the library index: it would make the index of every episode heavy). */
+    fun overview(id: String): String {
+        val c = conf ?: return ""
+        val (code, body) = req(c.url, "/Users/${c.userId}/Items/$id", token = c.token)
+        return if (code == 200) JSONObject(body).optString("Overview") else ""
+    }
+
+    /** Episodes of a series in season / episode order. */
+    fun episodes(seriesId: String): List<JfEpisode> {
+        val c = conf ?: return emptyList()
+        val (code, body) = req(c.url, "/Shows/$seriesId/Episodes?userId=${c.userId}&EnableImages=false", token = c.token, timeout = 20000)
+        if (code == 401) throw JfAuthException()
+        if (code != 200) throw Exception("Jellyfin: HTTP $code")
+        val a = JSONObject(body).optJSONArray("Items") ?: return emptyList()
+        return (0 until a.length()).map { a.getJSONObject(it) }.map {
+            JfEpisode(it.optString("Id"), it.optString("Name"), it.optInt("ParentIndexNumber", -1).takeIf { n -> n >= 0 },
+                it.optInt("IndexNumber", -1).takeIf { n -> n >= 0 }, it.optJSONObject("UserData")?.optBoolean("Played") == true)
+        }
+    }
+
+    /** Poster / backdrop of an item; images need no login, the token is added for servers that ask for it. */
+    fun image(id: String, kind: String, size: String): String {
+        val c = conf!!
+        return "${c.url}/Items/$id/Images/$kind?$size&quality=85&api_key=" + URLEncoder.encode(c.token, "UTF-8")
     }
 
     /** Direct (static) stream of the original file; the token goes into the URL because players cannot send headers. */
@@ -103,6 +163,16 @@ object Jf {
 }
 
 fun fileName(path: String) = path.substringAfterLast('/').substringAfterLast('\\')
+
+/** "2026-12-06T21:11:03.1234567Z" -> epoch seconds (0 when missing). */
+fun parseJfDate(s: String): Long = runCatching {
+    java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+        .parse(s.take(19))!!.time / 1000
+}.getOrDefault(0L)
+
+/** A Jellyfin film / series that has no torrent in TorrServer, shown as a poster with one "С диска" version. */
+fun JfItem.toGroup() = Group("jf:$id", name, year, Jf.image(id, "Primary", "maxHeight=480"), Jf.image(id, "Backdrop", "maxWidth=1280"),
+    overview, rating, tv, listOf(Version("jf:$id", name, 0, added, null, "С диска", 0)))
 
 /** Checks /System/Info/Public: Ok with "server name · version" when it is Jellyfin. */
 fun probeJf(url: String): Probe {

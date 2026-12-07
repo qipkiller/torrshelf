@@ -67,16 +67,26 @@ sealed interface Screen {
 /** Group keys that have something on disk (finished qBittorrent download or the film / series in Jellyfin). */
 val LocalDisk = compositionLocalOf { emptySet<String>() }
 
-/** Keys of groups with a finished qBittorrent download or a TMDB match in Jellyfin; empty when neither is set up. */
-fun diskKeys(groups: List<Group>): Set<String> {
+/**
+ * What is on disk: [keys] of groups with a finished qBittorrent download or a match in Jellyfin (badge on the poster),
+ * and [shelf], the "На диске" row: Jellyfin films and series, newest first, as their TorrServer group when there is
+ * one, else as a Jellyfin-only group (downloaded elsewhere). Empty when neither integration is set up.
+ */
+class DiskInfo(val keys: Set<String> = emptySet(), val shelf: List<Group> = emptyList())
+
+fun diskInfo(groups: List<Group>): DiskInfo {
     val dl = Qbt.client?.let { c -> runCatching { c.states() }.getOrNull() }
     val lib = runCatching { Jf.library() }.getOrNull()
-    if (dl == null && lib == null) return emptySet()
-    return groups.filter { g ->
-        val tmdb = g.key.removePrefix("tmdb:").takeIf { g.key.startsWith("tmdb:") }
-        g.versions.any { dl?.get(it.hash.lowercase())?.done == true } ||
-            (tmdb != null && lib != null && (lib.movieByTmdb.containsKey(tmdb) || tmdb in lib.seriesTmdb))
-    }.map { it.key }.toSet()
+    if (dl == null && lib == null) return DiskInfo()
+    val byItem = HashMap<String, Group>()
+    val keys = groups.filter { g ->
+        val m = lib?.match(g)?.also { byItem.putIfAbsent(it.id, g) }
+        g.versions.any { dl?.get(it.hash.lowercase())?.done == true } || m != null
+    }.map { it.key }.toMutableSet()
+    val shelf = lib?.items.orEmpty().sortedByDescending { it.added }.take(40)
+        .map { byItem[it.id] ?: it.toGroup() }.distinctBy { it.key }
+    keys += shelf.map { it.key }
+    return DiskInfo(keys, shelf)
 }
 
 /**
@@ -86,9 +96,10 @@ fun diskKeys(groups: List<Group>): Set<String> {
 fun sourceFor(g: Group, v: Version, f: VFile): Pair<String, String?> {
     val done = Qbt.client?.let { c -> runCatching { c.states()[v.hash.lowercase()] }.getOrNull() }?.done == true
     if (Jf.on) {
-        val tmdb = g.key.removePrefix("tmdb:").takeIf { g.key.startsWith("tmdb:") && !g.isTv }
+        // A film is one file: when its own file name is not there, take the Jellyfin film of the same TMDB id or name
+        // and year (the copy on disk may be another release than this torrent).
         fun look(force: Boolean) = runCatching { Jf.library(force) }.getOrNull()?.let { lib ->
-            lib.find(f.path) ?: tmdb?.let { lib.movieByTmdb[it] }
+            lib.find(f.path) ?: if (g.isTv) null else lib.match(g)?.id
         }
         // A download that has just finished may be newer than the cached library index.
         val id = look(false) ?: if (done) look(true) else null
@@ -133,7 +144,7 @@ fun App() {
     var section by remember { mutableStateOf(Section.Home) }
     remember { Prefs.applyExtras(ctx) }
     var extrasRev by remember { mutableIntStateOf(0) }
-    var disk by remember { mutableStateOf(emptySet<String>()) }
+    var disk by remember { mutableStateOf(DiskInfo()) }
 
     // Updates: GitHub releases, checked on start at most every 6 h.
     LaunchedEffect(Unit) {
@@ -159,7 +170,7 @@ fun App() {
     // On-disk marks for posters: refreshed with the library and after the download settings change.
     LaunchedEffect(groups, extrasRev) {
         val g = groups ?: return@LaunchedEffect
-        disk = if (!Qbt.on && !Jf.on) emptySet() else withContext(Dispatchers.IO) { diskKeys(g) }
+        disk = if (!Qbt.on && !Jf.on) DiskInfo() else withContext(Dispatchers.IO) { diskInfo(g) }
     }
     // Availability: ping /echo every 15 s; reload the library when the server comes back.
     LaunchedEffect(server) {
@@ -180,7 +191,9 @@ fun App() {
     val openExtras = { stack = stack + Screen.Extras }
     val openDownloads = { stack = stack + Screen.Downloads }
 
-    CompositionLocalProvider(LocalDisk provides disk) {
+    // Films and series only in Jellyfin (downloaded elsewhere) join the Films / Series grids too.
+    val all = groups?.let { g -> g + disk.shelf.filter { it.key.startsWith("jf:") } }
+    CompositionLocalProvider(LocalDisk provides disk.keys) {
     when (val s = stack.last()) {
         Screen.Extras -> ExtrasScreen(server) { extrasRev++ }
         Screen.Downloads -> DownloadsScreen(groups.orEmpty()) { g, v -> stack = stack + Screen.Files(g, v) }
@@ -201,11 +214,11 @@ fun App() {
                 val onUpd: (Release) -> Unit = { r -> stack = stack + Screen.Update(r) }
                 MenuShell(section, { section = it }, server, status, update, openServers, onUpd, openExtras, openDownloads) {
                     when (section) {
-                        Section.Home -> Home(groups!!, lastKey, homeNav, server, status,
+                        Section.Home -> Home(groups!!, disk.shelf, lastKey, homeNav, server, status,
                             if (error != null) "Нет связи с сервером — показан сохранённый список" else null, openServers, update, onUpd, openFilm)
-                        Section.Series -> GridScreen("Сериалы", groups!!.filter { it.isTv }, lastKey,
+                        Section.Series -> GridScreen("Сериалы", all!!.filter { it.isTv }, lastKey,
                             gridStates.getOrPut(Section.Series) { androidx.compose.foundation.lazy.grid.LazyGridState() }, openFilm)
-                        Section.Films -> GridScreen("Фильмы", groups!!.filter { !it.isTv }, lastKey,
+                        Section.Films -> GridScreen("Фильмы", all!!.filter { !it.isTv }, lastKey,
                             gridStates.getOrPut(Section.Films) { androidx.compose.foundation.lazy.grid.LazyGridState() }, openFilm)
                     }
                 }
@@ -252,12 +265,14 @@ fun Message(text: String, onClick: (() -> Unit)? = null) {
 }
 
 @Composable
-fun Home(groups: List<Group>, lastKey: State<String?>, nav: HomeNav, server: Server?, status: Probe?, banner: String?,
+fun Home(groups: List<Group>, onDisk: List<Group>, lastKey: State<String?>, nav: HomeNav, server: Server?, status: Probe?, banner: String?,
          onServers: () -> Unit, update: Release?, onUpdate: (Release) -> Unit, open: (List<Group>, Int) -> Unit) {
+    val jfOnly = onDisk.filter { it.key.startsWith("jf:") }
     val rows = buildList {
         add("Недавние" to groups.take(15))
-        add("Сериалы" to groups.filter { it.isTv })
-        add("Фильмы" to groups.filter { !it.isTv })
+        add("На диске" to onDisk)
+        add("Сериалы" to groups.filter { it.isTv } + jfOnly.filter { it.isTv })
+        add("Фильмы" to groups.filter { !it.isTv } + jfOnly.filter { !it.isTv })
     }.filter { it.second.isNotEmpty() }
     val first = remember { FocusRequester() }
     var focused by remember { mutableStateOf<Group?>(null) }
@@ -411,7 +426,7 @@ fun Details(list: List<Group>, i: Int, go: (Int) -> Unit, pick: (Version) -> Uni
         HintBar(buildList {
             if (g.versions.size > 1) add("▲▼" to "версия")
             add("OK" to if (g.isTv) "серии" else "смотреть")
-            if (Qbt.on) add("▲" to "скачать на диск")
+            if (Qbt.on && !g.key.startsWith("jf:")) add("▲" to "скачать на диск")
             if (list.size > 1) add("◀ ▶" to "другие фильмы · ${i + 1} из ${list.size}")
             add("Назад" to "к списку")
         }, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
@@ -423,6 +438,13 @@ fun Details(list: List<Group>, i: Int, go: (Int) -> Unit, pick: (Version) -> Uni
 private fun DetailsPage(list: List<Group>, i: Int, dl: Map<String, Dl>, pick: (Version) -> Unit, download: () -> Unit) {
     val g = list[i]
     val first = remember(g.key) { FocusRequester() }
+    val jfOnly = g.key.startsWith("jf:")
+    val canDl = Qbt.on && !jfOnly
+    // Jellyfin-only films load their overview here (the library index does not carry it).
+    var about by remember(g.key) { mutableStateOf(g.overview) }
+    if (jfOnly && about.isEmpty()) LaunchedEffect(g.key) {
+        about = withContext(Dispatchers.IO) { runCatching { Jf.overview(g.key.removePrefix("jf:")) }.getOrDefault("") }
+    }
     // Layout: neighbour 0.6 · current film 1.8 · neighbour 0.6 (of 3).
     Row(Modifier.fillMaxSize().padding(top = 26.dp, bottom = 44.dp)) {
         Neighbour(list.getOrNull(i - 1), "◀", Modifier.weight(0.6f))
@@ -448,8 +470,8 @@ private fun DetailsPage(list: List<Group>, i: Int, dl: Map<String, Dl>, pick: (V
                         Text(if (g.isTv) "СЕРИАЛ" else "ФИЛЬМ", fontSize = 10.sp, letterSpacing = 1.5.sp, color = SOFT,
                             modifier = Modifier.border(1.dp, Color(0x55B8C4D3), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
                     }
-                    if (g.overview.isNotEmpty()) Text(g.overview, fontSize = 11.sp, color = DIM, maxLines = if (Qbt.on) 3 else 5, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
-                    if (Qbt.on) {
+                    if (about.isNotEmpty()) Text(about, fontSize = 11.sp, color = DIM, maxLines = if (canDl) 3 else 5, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
+                    if (canDl) {
                         // Summary of this film's downloads on the button itself.
                         val st = g.versions.mapNotNull { dl[it.hash.lowercase()] }
                         val label = when {
@@ -472,7 +494,7 @@ private fun DetailsPage(list: List<Group>, i: Int, dl: Map<String, Dl>, pick: (V
                         modifier = if (vi == 0) Modifier.focusRequester(first) else Modifier,
                         colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
                         headlineContent = { Badges(v.quality.ifEmpty { "—" }) },
-                        supportingContent = { Text(cleanTitle(v.title), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp, color = DIM) })
+                        supportingContent = { Text(if (jfOnly) "Jellyfin · уже на диске" else cleanTitle(v.title), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp, color = DIM) })
                 }
             }
         }
@@ -502,6 +524,7 @@ fun Neighbour(g: Group?, arrow: String, modifier: Modifier) {
 
 @Composable
 fun Files(g: Group, v: Version) {
+    if (v.hash.startsWith("jf:")) return JfFiles(g, v.hash.removePrefix("jf:"))
     val ctx = LocalContext.current
     var files by remember { mutableStateOf<List<VFile>?>(null) }
     var viewed by remember { mutableStateOf(emptySet<Int>()) }
@@ -584,4 +607,52 @@ fun episodeLabel(name: String): String? {
     Regex("""^(\d{1,2})-(\d{1,3})\.""").find(name)?.let { return "Сезон ${it.groupValues[1].toInt()} · Серия ${it.groupValues[2].toInt()}" }
     Regex("""(?i)(?:серия|episode|ep)[ ._-]*(\d{1,3})""").find(name)?.let { return "Серия ${it.groupValues[1].toInt()}" }
     return null
+}
+
+/** A film / series that is only in Jellyfin: a film plays straight away from disk, a series lists its episodes. */
+@Composable
+fun JfFiles(g: Group, id: String) {
+    val ctx = LocalContext.current
+    var eps by remember { mutableStateOf<List<JfEpisode>?>(null) }
+    var err by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(id) {
+        if (!g.isTv) { launchPlayer(ctx, Jf.streamUrl(id), g.name, g.name); eps = emptyList(); return@LaunchedEffect }
+        runCatching { withContext(Dispatchers.IO) { Jf.episodes(id) } }.onSuccess { eps = it }.onFailure { err = it.message ?: it.toString() }
+    }
+    Box(Modifier.fillMaxSize().background(BG)) {
+        if (g.backdrop != null) AsyncImage(g.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.18f))
+        Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 28.dp)) {
+            Text(g.name, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = TEXT, modifier = Modifier.padding(bottom = 14.dp))
+            val list = eps
+            when {
+                err != null -> Text("Ошибка: $err", color = RED)
+                list == null -> Text("Загружаю серии…", color = DIM, fontSize = 16.sp)
+                !g.isTv -> Text("Запускаю с диска (Jellyfin)…", color = DIM, fontSize = 16.sp)
+                list.isEmpty() -> Text("В Jellyfin нет серий этого сериала", color = DIM)
+                else -> {
+                    val next = list.indexOfFirst { !it.played }.coerceAtLeast(0)
+                    val fr = remember { FocusRequester() }
+                    val ls = rememberLazyListState()
+                    LazyColumn(state = ls, verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+                        itemsIndexed(list) { i, e ->
+                            val label = listOfNotNull(e.season?.let { "Сезон $it" }, e.number?.let { "Серия $it" }).joinToString(" · ")
+                            ListItem(selected = false, onClick = { launchPlayer(ctx, Jf.streamUrl(e.id), g.name, e.name) },
+                                modifier = if (i == next) Modifier.focusRequester(fr) else Modifier,
+                                colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
+                                headlineContent = { Text(label.ifEmpty { e.name }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis, color = if (e.played) DIM else TEXT) },
+                                supportingContent = if (label.isNotEmpty()) ({ Text(e.name, fontSize = 10.sp, color = DIM, maxLines = 1, overflow = TextOverflow.Ellipsis) }) else null,
+                                leadingContent = {
+                                    Box(Modifier.size(26.dp).background(if (e.played) Color(0x334CAF50) else Color(0x33FFB300), androidx.compose.foundation.shape.CircleShape),
+                                        contentAlignment = Alignment.Center) {
+                                        Text(if (e.played) "✓" else "▶", fontSize = 12.sp, color = if (e.played) GREEN else AMBER)
+                                    }
+                                })
+                        }
+                    }
+                    LaunchedEffect(list) { ls.scrollToItem(next); delay(50); runCatching { fr.requestFocus() } }
+                }
+            }
+        }
+    }
 }
