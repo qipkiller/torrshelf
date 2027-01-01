@@ -6,8 +6,9 @@ Guidance for coding agents (Claude Code, Codex, etc.) working on TorrShelf.
 
 TorrShelf is an Android TV client for an existing TorrServer (MatriX API). It shows the library as a poster
 shelf, groups duplicate torrents of the same title, and launches playback in an external player (Vimu first).
-It never searches, indexes or distributes content. Keep it that way: no trackers, no search providers,
-no wording like "free movies" in code, UI or docs.
+It ships no trackers, search providers or content; optional search goes through the user's own Jackett,
+and an optional catalogue comes from TMDB with the user's own API key.
+Keep it that way: no built-in trackers or addresses, no wording like "free movies" in code, UI or docs.
 
 ## Layout
 
@@ -25,6 +26,11 @@ No DI, no navigation library, no ViewModels: state lives in composables, navigat
 | `Qbt.kt` | Optional qBittorrent WebUI client (`QbtClient`: SID login, add by infohash, states, categories, free space), `object Qbt` holds the configured one, `probeQbt` |
 | `Jf.kt` | Optional Jellyfin: Quick Connect login, library index (`JfLib.find` by file name, `JfLib.match` by TMDB id or name + year), episodes, images, direct stream URL, UDP discovery, `probeJf` |
 | `Downloads.kt` | Downloads screen (all qBittorrent torrents, live progress), `TorrentPanel` (details, watch, pause/resume, delete), `DiskDialog` behind the "⬇ Скачать на диск" button on a film page, `launchPlayer` |
+| `Jk.kt`, `Search.kt` | Optional Jackett search; the search screen with its own remote keyboard and voice input |
+| `Tmdb.kt` | Optional TMDB v3 client (`object Tmdb`, 6 h disk cache), `Film`, `FilmInfo`, `Filters` |
+| `Home.kt`, `Catalog.kt`, `Title.kt` | With a TMDB key: home with a featured banner, film / series catalogue with filters, film page and releases list |
+| `Pick.kt` | Release title parsing, filtering and ranking (pure functions, unit tested) |
+| `Ui.kt` | Shared parts: focus memory (`Focus`, `Modifier.remembered`), `FilmCard`, `Chip`, `PickPanel`, `PageScroll`, `RAIL` |
 | `Extras.kt` | "Загрузка на диск" screen: set up / remove qBittorrent and Jellyfin independently |
 | `Style.kt` | Colours, quality `Badge`s, list row colours/borders, `HintBar` / `KeyHint`, `RowTitle` |
 
@@ -40,7 +46,7 @@ adb -s <tv-ip>:5555 install -r app/build/outputs/apk/release/app-release.apk
 adb -s <tv-ip>:5555 shell am start -n house.kino/.MainActivity
 ```
 
-There are no unit tests yet. Verify on a real TV (or an Android TV emulator) by driving the remote over ADB
+`./gradlew testReleaseUnitTest` runs the tests of `Pick.kt`. Screens are verified on a real TV (or an Android TV emulator) by driving the remote over ADB
 and looking at screenshots:
 
 ```sh
@@ -69,6 +75,12 @@ single-file film starts playback and marks it watched on the server.
 - Focused items use an amber outline (`rowBorder()`, card `focusedBorder`), not the default white slab.
   Check contrast of focused content (`focusedContentColor`).
 - Show remote hints (`HintBar`) on screens with non-obvious keys.
+- Screens with the side menu start at `RAIL`; the collapsed menu takes its own 76 dp.
+- The TV default scroll keeps focus at 30% of the height and cuts the top of a page. Wrap vertical pages of rows in
+  `PageScroll` and their rows in `SideScroll`.
+- `ModalNavigationDrawer` loses focus on ▶ (content under the menu is not found): keep `NavigationDrawer`.
+- `Surface` can miss focus requested as a screen opens and stay unhighlighted: `Chip` colours follow `onFocusChanged`.
+- Focus growth: `Chip` 1.04, list rows 1.0 (`rowScale()`), so nothing is clipped or leaves its column.
 
 ## TorrServer API notes
 
@@ -82,7 +94,7 @@ single-file film starts playback and marks it watched on the server.
 - `POST /viewed {"action":"list"|"set","hash":..,"file_index":..}` holds watched marks shared by all clients.
 - Stream URL: `/stream/<file name>?link=<hash>&index=<id>&play`. External players cannot ask for a password,
   so basic auth goes into the URL (`http://user:pass@host:port`).
-- The app only uses list / get / add / stat / viewed. It must not delete TorrServer torrents.
+- The app only uses list / get / add / stat / viewed (add: only a search result the user picked). It must not delete TorrServer torrents.
 
 ## qBittorrent / Jellyfin (optional)
 

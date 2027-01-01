@@ -4,8 +4,8 @@ A lightweight Android TV client for an existing [TorrServer](https://github.com/
 It shows your TorrServer library as a poster shelf, groups duplicate torrents of the same title, and hands
 playback to the video player you already use (Vimu, MX Player, VLC…).
 
-TorrShelf does not search, index or distribute any content. It only displays what you have already added
-to your own TorrServer.
+TorrShelf hosts, indexes and distributes no content. Out of the box it only displays what you have already added
+to your own TorrServer. A catalogue and a release search are optional and need your own accounts and services.
 
 The interface is in Russian for now. This document quotes the on-screen labels as they appear, with a translation
 where it helps.
@@ -21,6 +21,7 @@ where it helps.
 - [Playback](#playback)
 - [Optional: download to disk with qBittorrent](#optional-download-to-disk-with-qbittorrent)
 - [Optional: play from disk with Jellyfin](#optional-play-from-disk-with-jellyfin)
+- [Optional: catalogue and search](#optional-catalogue-and-search)
 - [Updates](#updates)
 - [Offline mode and server status](#offline-mode-and-server-status)
 - [Privacy and security](#privacy-and-security)
@@ -58,7 +59,7 @@ where it helps.
    and TorrServer downloads the needed pieces from peers while you watch.
 5. Watched marks are stored in TorrServer (`/viewed`), so every client that uses the same server sees them.
 
-TorrShelf only reads from TorrServer and adds watched marks. It never deletes or changes torrents there.
+TorrShelf never deletes torrents on TorrServer. It adds one only when you pick a release found by the optional search.
 
 ## What you need
 
@@ -67,7 +68,9 @@ TorrShelf only reads from TorrServer and adds watched marks. It never deletes or
 | Android TV / Google TV / Android box | yes | Android 7.0+ (API 24). Works with a D-pad remote only. |
 | TorrServer MatriX | yes | On the same TV, on a PC, NAS or home server in the same network. Tested with MatriX.150. |
 | A video player | yes | [Vimu](https://play.google.com/store/apps/details?id=net.gtvbox.videoplayer) is used first when installed. Otherwise Android asks which player to use (MX Player, VLC, Kodi…). |
-| A way to add torrents to TorrServer | yes | TorrServer's own web page, Lampa, or any other client. TorrShelf cannot add torrents. |
+| A way to add torrents to TorrServer | yes | TorrServer's own web page, Lampa, any other client, or the optional search below. |
+| TMDB API key | no | Only for the catalogue (new films, filters, film pages). Free, from themoviedb.org. |
+| Jackett | no | Only for searching releases. With your own indexers. |
 | qBittorrent with WebUI | no | Only for "download to disk". |
 | Jellyfin with Quick Connect enabled | no | Only for "play from disk". |
 
@@ -207,7 +210,7 @@ A group is a series when any of these is true: TorrServer category `tv`, TMDB da
 
 Posters, backdrops, overview and rating come from the TMDB data inside the torrent (Lampa adds it). A torrent added
 without Lampa shows its own `poster` field if TorrServer has one, and no backdrop, description or rating.
-TorrShelf does not query TMDB or any other metadata service itself.
+Without a TMDB key TorrShelf queries no metadata service itself.
 
 ## Playback
 
@@ -314,6 +317,19 @@ download from the film page → wait for `💾 на диске` → OK on the sa
 
 Each integration also works alone: Jellyfin alone plays anything your Jellyfin already has; qBittorrent alone only downloads.
 
+## Optional: catalogue and search
+
+Side menu → **⚙ Подключения**. Both parts are independent and can be removed there.
+
+- **TMDB** (your API key): the home screen shows new releases, the **Фильмы** / **Сериалы** sections get a catalogue with
+  filters (genre, year, country, rating, sort) next to your own shelf, and every title has a page with its cast and
+  similar titles.
+- **Jackett** (address and API key): releases are searched in the indexers you set up. On a film page **Смотреть** takes
+  the best release (seeded, Russian audio first, then your preferred quality, 4K HDR or 1080p), adds it to TorrServer and
+  plays it; **Все раздачи** lists them all with filters.
+
+The catalogue uses the TMDB API but is not endorsed or certified by TMDB.
+
 ## Updates
 
 - The app checks GitHub Releases (`api.github.com/repos/qipkiller/torrshelf/releases/latest`) on start, at most every
@@ -338,7 +354,8 @@ Each integration also works alone: Jellyfin alone plays anything your Jellyfin a
 ## Privacy and security
 
 - **Network calls**: your TorrServer; `image.tmdb.org` for posters; `api.github.com` and GitHub's download CDN for
-  updates; your qBittorrent and Jellyfin if you set them up. Nothing else. No analytics, no ads, no accounts.
+  updates; your qBittorrent, Jellyfin and Jackett if you set them up; `api.themoviedb.org`
+  if you enter a TMDB key. Nothing else. No analytics, no ads, no accounts.
 - **Stored on the TV** (app-private settings): server addresses, TorrServer and qBittorrent logins and passwords,
   the Jellyfin access token, the library cache. Passwords are stored as plain text in app storage, like most TV apps
   do; uninstalling the app removes them.
@@ -367,8 +384,8 @@ Each integration also works alone: Jellyfin alone plays anything your Jellyfin a
 
 ### Cons and limits
 
-- **Not a standalone app**: you need a running TorrServer and an external player. TorrShelf cannot search for or add
-  torrents; add them in TorrServer's web page or Lampa.
+- **Not a standalone app**: you need a running TorrServer and an external player. Searching needs your own
+  Jackett.
 - **Metadata depends on Lampa**: torrents added without Lampa have no TMDB data, so they may have no poster,
   backdrop, description or rating, and grouping relies on name matching, which can occasionally miss or merge wrong.
 - **Resume position is per player and per device**: TorrShelf does not sync playback position, only watched marks.
@@ -378,7 +395,7 @@ Each integration also works alone: Jellyfin alone plays anything your Jellyfin a
 - **Discovery only in /24 networks** of the TV, only HTTP, only basic auth.
 - **Jellyfin login is Quick Connect only**, and matching is by file name, so renamed files are not found.
 - **Russian interface only** for now.
-- **Early stage**: tested on one Xiaomi Mi TV (Android 11) with TorrServer MatriX.150. No automated tests yet.
+- **Early stage**: tested on one Xiaomi Mi TV (Android 11) with TorrServer MatriX.150. Unit tests cover release ranking only.
 
 ## Troubleshooting
 
