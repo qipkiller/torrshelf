@@ -49,6 +49,17 @@ class PickTest {
         assertEquals("йод", normName("Йод"))
     }
 
+    @Test fun cinemaCopies() {
+        assertEquals("CAMRip", camKind("Дюна 3 (2026) CAMRip 1080p"))
+        assertEquals("TS", camKind("Dune.Part.Three.2026.1080p.TS.x264"))
+        assertEquals("TS", camKind("Мстители (2026) TeleSynch"))
+        assertEquals("TC", camKind("Мстители (2026) HDTC"))
+        assertNull(camKind("Камера / Cam (2018) WEB-DL 1080p"))
+        assertNull(camKind("Фильм (2026) WEB-DL 1080p | звук с TS"))
+        assertTrue(hallSound("Фильм (2026) WEB-DL 1080p | звук с TS"))
+        assertEquals("CAMRip", quality("Дюна 3 (2026) HDCAM 2160p", 1L).first.split(" · ").first())
+    }
+
     @Test fun ranking() {
         val list = listOf(
             hit("Франкенштейн / Frankenstein (2025) WEB-DL 1080p", 7.5, 11000),
@@ -57,7 +68,8 @@ class PickTest {
             hit("Frankenstein.2025.2160p.WEB-DL.HDR.H265", 26.0, 177),
         )
         val r = rank(list, franken, 2025, false, null, 2160)
-        assertEquals(3, r.size)
+        assertEquals(4, r.size)
+        assertEquals(list[2].title, r.last().hit.title)
         assertEquals(list[1].title, r[0].hit.title)
         assertEquals(list[0].title, rank(list, franken, 2025, false, null, 1080)[0].hit.title)
     }

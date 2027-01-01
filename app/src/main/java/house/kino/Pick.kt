@@ -18,8 +18,27 @@ data class Rel(
 private val CYR = Regex("[а-яё]", RegexOption.IGNORE_CASE)
 private val DUB = Regex("""(?i)\bdub\b|дубляж|дублирован|\|\s*d\b|\|\s*дб\b""")
 private val MVO = Regex("""(?i)\bmvo\b|многоголос|\|\s*p\b|lostfilm|newstudio|hdrezka|jaskier|кубик в кубе|лостфильм""")
-private val CAM = Regex("""(?i)\b(camrip|hdcam|cam|hdts|telesync|telecine|tsrip|ts|экранка)\b""")
 private val JUNK = Regex("""(?i)\b(trailer|soundtrack|ost|flac|mp3|fb2|epub|pdf)\b|трейлер|саундтрек""")
+
+// "Good picture, sound recorded in the cinema": the marker there describes the audio only.
+private val HALL_SOUND = Regex("""(?i)(звук|аудио|audio|sound)\s*(с|из|from)?\s*(ts|cam(rip)?|telesync|экранк[аи]|кинотеатр[а]?|зала)(?![\p{L}\d])""")
+private val CAM_SURE = listOf(
+    "CAMRip" to Regex("""(?i)(?<![\p{L}\d])(cam-?rip|hd-?cam(rip)?|экранка)(?![\p{L}\d])"""),
+    "TS" to Regex("""(?i)(?<![\p{L}\d])(tele-?synch?|hd-?ts(rip)?|ts-?rip)(?![\p{L}\d])"""),
+    "TC" to Regex("""(?i)(?<![\p{L}\d])(tele-?cine|hd-?tc(rip)?|tc-?rip)(?![\p{L}\d])"""),
+)
+// Short words that may be part of a film name, so they count only after the year.
+private val CAM_SHORT = listOf("CAMRip" to Regex("""(?i)(?<![\p{L}\d])cam(?![\p{L}\d])"""), "TS" to Regex("""(?<![\p{L}\d])TS(?![\p{L}\d])"""))
+
+fun hallSound(title: String) = HALL_SOUND.containsMatchIn(title)
+
+/** "CAMRip", "TS" or "TC" when the picture was filmed or copied in a cinema, else null. */
+fun camKind(title: String): String? {
+    val t = title.replace(HALL_SOUND, " ")
+    CAM_SURE.firstOrNull { it.second.containsMatchIn(t) }?.let { return it.first }
+    val tail = Regex("""(19|20)\d\d""").find(t)?.let { t.substring(it.range.last + 1) } ?: t
+    return CAM_SHORT.firstOrNull { it.second.containsMatchIn(tail) }?.first
+}
 
 fun seasonsOf(title: String): IntRange? {
     val t = title.lowercase()
@@ -61,7 +80,7 @@ fun parseRelease(h: Hit): Rel {
         dub = dub, multi = multi,
         russian = dub || multi || CYR.containsMatchIn(h.title),
         seasons = seasonsOf(h.title),
-        cam = CAM.containsMatchIn(h.title),
+        cam = camKind(h.title) != null,
     )
 }
 
@@ -92,6 +111,8 @@ fun sameFilm(h: Hit, names: Set<String>, year: Int?, tv: Boolean): Boolean {
 /** Higher = better. [want] is the preferred resolution: 2160 or 1080. */
 fun score(r: Rel, want: Int): Double {
     var s = 0.0
+    // A cinema copy is below anything else, however well seeded.
+    if (r.cam) s -= 1_000_000
     if (r.hit.seeders >= 5) s += 100_000
     else if (r.hit.seeders >= 1) s += 50_000
     if (r.russian) s += 20_000
@@ -110,10 +131,10 @@ fun score(r: Rel, want: Int): Double {
     return s + 40 * ln(1.0 + r.hit.seeders)
 }
 
-/** Releases of one film, best first. */
+/** Releases of one film, best first, cinema copies last. */
 fun rank(hits: List<Hit>, names: Set<String>, year: Int?, tv: Boolean, season: Int?, want: Int): List<Rel> =
     hits.filter { sameFilm(it, names, year, tv) }
         .distinctBy { normName(it.title) + it.size / 10_000_000 }
         .map(::parseRelease)
-        .filter { !it.cam && (season == null || it.seasons?.contains(season) == true) }
+        .filter { season == null || it.seasons?.contains(season) == true }
         .sortedByDescending { score(it, want) }

@@ -44,6 +44,8 @@ fun rowShapeC() = ListItemDefaults.shape(RoundedCornerShape(12.dp))
 fun Badge(part: String) {
     val p = part.lowercase()
     val (bg, fg, outline) = when {
+        p == "camrip" || p == "ts" || p == "tc" -> Triple(Brush.horizontalGradient(listOf(Color(0xFFD32F2F), Color(0xFFFF5252))), Color.White, false)
+        p == "звук из зала" -> Triple(null, RED, true)
         p == "4k" -> Triple(Brush.horizontalGradient(listOf(Color(0xFFFFC107), Color(0xFFFF8F00))), Color(0xFF1A1200), false)
         p == "dv" || p == "hdr" -> Triple(Brush.horizontalGradient(listOf(Color(0xFF8E5BFF), Color(0xFFE05BFF))), Color.White, false)
         p == "1080p" -> Triple(Brush.horizontalGradient(listOf(Color(0xFF2F80ED), Color(0xFF56CCF2))), Color.White, false)

@@ -90,7 +90,10 @@ fun TitleScreen(data: TitleData, want: Int, library: List<Group>, opened: (Group
     val owned = remember(library) { library.map { it.key }.toSet() }
     LaunchedEffect(Unit) { data.load() }
     val list = data.releases(want)
-    val best = list?.firstOrNull()
+    val good = list.orEmpty().filter { !it.cam }
+    val best = good.firstOrNull()
+    // Nothing but cinema copies: say so instead of offering to watch one.
+    val camOnly = if (best == null) list?.firstOrNull()?.let { camKind(it.hit.title) } else null
 
     Box(Modifier.fillMaxSize().background(BG)) {
         if (film.backdrop != null) AsyncImage(film.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.55f))
@@ -120,13 +123,15 @@ fun TitleScreen(data: TitleData, want: Int, library: List<Group>, opened: (Group
                             val watch = when {
                                 !Jk.on -> "Поиск раздач не подключён"
                                 data.hits == null && data.error == null -> "Ищу раздачи…"
-                                best == null -> "Раздач не нашлось"
+                                camOnly != null -> "⚠  Только экранка ($camOnly)"
+                            best == null -> "Раздач не нашлось"
                                 else -> "▶  Смотреть · ${short(best)}"
                             }
                             Chip(watch, Modifier.remembered(f, "watch", initial = true), active = best != null) {
-                                if (best != null && !data.adding) scope.launch {
+                                if (camOnly != null) allReleases()
+                            else if (best != null && !data.adding) scope.launch {
                                     data.adding = true
-                                    addBest(list!!, film, { data.msg = it }, opened)
+                                    addBest(good, film, { data.msg = it }, opened)
                                     data.adding = false
                                 }
                             }

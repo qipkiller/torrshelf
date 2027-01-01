@@ -113,6 +113,9 @@ fun quality(title: String, size: Long): Pair<String, Int> {
     val t = title.lowercase()
     val parts = mutableListOf<String>()
     var rank = 0
+    // First, so that a cinema copy is seen before anything else.
+    val cam = camKind(title)
+    if (cam != null) parts += cam else if (hallSound(title)) parts += "Звук из зала"
     when {
         "2160p" in t || "4k" in t || "uhd" in t -> { parts += "4K"; rank += 400 }
         "1080p" in t || "1080i" in t -> { parts += "1080p"; rank += 300 }
@@ -129,6 +132,7 @@ fun quality(title: String, size: Long): Pair<String, Int> {
     }
     Regex("""(\d+\s*(-|–)\s*\d+\s*сезон[ыа]?|сезон:?\s*\d+|\d+\s*сезон)""").find(t)?.let { parts += it.value.replace(Regex("""\s+"""), " ") }
     parts += gb(size)
+    if (cam != null) rank = 0
     return parts.joinToString(" · ") to rank
 }
 

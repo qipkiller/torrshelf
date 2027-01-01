@@ -327,6 +327,8 @@ Side menu → **⚙ Подключения**. Both parts are independent and can
 - **Jackett** (address and API key): releases are searched in the indexers you set up. On a film page **Смотреть** takes
   the best release (seeded, Russian audio first, then your preferred quality, 4K HDR or 1080p), adds it to TorrServer and
   plays it; **Все раздачи** lists them all with filters.
+  Cinema copies (`CAMRip`, `TS`, `TC`, read from the release title) get a red badge, go to the bottom of the list and are
+  never picked by **Смотреть**.
 
 The catalogue uses the TMDB API but is not endorsed or certified by TMDB.
 
