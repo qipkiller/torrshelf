@@ -112,6 +112,56 @@ object Prefs {
         Jf.apply(c)
     }
 
+    /** Optional Jackett; null = not set up. */
+    fun jk(ctx: Context): JkConf? = runCatching {
+        val o = JSONObject(sp(ctx).getString("jk", null) ?: return null)
+        JkConf(o.getString("url"), o.getString("key"))
+    }.getOrNull()
+
+    fun setJk(ctx: Context, c: JkConf?) {
+        if (c == null) sp(ctx).edit().remove("jk").apply()
+        else sp(ctx).edit().putString("jk", JSONObject().put("url", c.url).put("key", c.key).toString()).apply()
+        Jk.conf = c
+    }
+
+    /** Optional TMDB catalogue key. */
+    fun tmdbKey(ctx: Context): String = sp(ctx).getString("tmdb_key", "") ?: ""
+    fun setTmdbKey(ctx: Context, k: String) { sp(ctx).edit().putString("tmdb_key", k).apply(); Tmdb.key = k }
+
+    /** Preferred resolution for the automatic choice of a release. */
+    fun wantRes(ctx: Context) = sp(ctx).getInt("want_res", 1080)
+    fun setWantRes(ctx: Context, r: Int) { sp(ctx).edit().putInt("want_res", r).apply() }
+
+    fun filters(ctx: Context, tv: Boolean): Filters = runCatching {
+        val o = JSONObject(sp(ctx).getString("filters:$tv", null) ?: return Filters())
+        Filters(o.optInt("genre"), o.optString("year"), o.optString("country"), o.optInt("rating"), o.optString("sort", "popular"))
+    }.getOrDefault(Filters())
+
+    fun setFilters(ctx: Context, tv: Boolean, f: Filters) {
+        sp(ctx).edit().putString("filters:$tv", JSONObject().put("genre", f.genre).put("year", f.year).put("country", f.country)
+            .put("rating", f.rating).put("sort", f.sort).toString()).apply()
+    }
+
+    fun recent(ctx: Context): List<String> = runCatching {
+        val a = JSONArray(sp(ctx).getString("recent", "[]"))
+        (0 until a.length()).map { a.getString(it) }
+    }.getOrDefault(emptyList())
+
+    fun addRecent(ctx: Context, q: String) {
+        sp(ctx).edit().putString("recent", JSONArray((listOf(q) + recent(ctx).filter { it != q }).take(8)).toString()).apply()
+    }
+
+    /** Torrent hash -> when it was last played on this device. */
+    fun watched(ctx: Context): Map<String, Long> = runCatching {
+        val o = JSONObject(sp(ctx).getString("watched", "{}")!!)
+        o.keys().asSequence().associateWith { o.getLong(it) }
+    }.getOrDefault(emptyMap())
+
+    fun addWatched(ctx: Context, hash: String) {
+        val m = (watched(ctx) + (hash to System.currentTimeMillis())).entries.sortedByDescending { it.value }.take(50)
+        sp(ctx).edit().putString("watched", JSONObject().apply { m.forEach { put(it.key, it.value) } }.toString()).apply()
+    }
+
     /** Loads the optional integrations into Qbt / Jf; Jellyfin needs a stable device id per install. */
     fun applyExtras(ctx: Context) {
         val id = sp(ctx).getString("device_id", null) ?: java.util.UUID.randomUUID().toString().also {
@@ -120,6 +170,9 @@ object Prefs {
         Jf.deviceId = id
         Qbt.apply(qbt(ctx))
         Jf.apply(jf(ctx))
+        Jk.conf = jk(ctx)
+        Tmdb.key = tmdbKey(ctx)
+        Tmdb.cacheDir = ctx.cacheDir
     }
 
     fun cache(ctx: Context, url: String): String? = sp(ctx).getString("cache:$url", null)

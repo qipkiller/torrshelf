@@ -79,7 +79,8 @@ fun StatusChip(server: Server?, p: Probe?, modifier: Modifier = Modifier, onClic
  */
 @Composable
 fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier,
-          number: Boolean = false, ip: Boolean = false, password: Boolean = false, width: Int = 260) {
+          number: Boolean = false, ip: Boolean = false, password: Boolean = false, width: Int = 260,
+          onSubmit: (() -> Unit)? = null) {
     var editing by remember { mutableStateOf(false) }
     val idleFr = remember { FocusRequester() }
     val editFr = remember { FocusRequester() }
@@ -109,7 +110,7 @@ fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Mo
                 visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = when {
                     number -> KeyboardType.Number; ip -> KeyboardType.Decimal; password -> KeyboardType.Password; else -> KeyboardType.Uri }),
-                keyboardActions = KeyboardActions(onDone = { finish() }),
+                keyboardActions = KeyboardActions(onDone = { finish(); onSubmit?.invoke() }),
                 modifier = Modifier.width(width.dp).focusRequester(editFr)
                     .onPreviewKeyEvent { e ->
                         if (e.type == KeyEventType.KeyUp && (e.key == Key.Back || e.key == Key.DirectionUp || e.key == Key.DirectionDown)) { finish(); true }
@@ -212,7 +213,7 @@ fun ServersScreen(first: Boolean, current: Server?, onUpdate: (Release) -> Unit,
             items(saved, key = { "s" + it.url }) { s ->
                 val (t, c) = statusText(savedStatus[s.url])
                 ListItem(selected = s.url == current?.url, onClick = { connect(s) },
-                    colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
+                    colors = rowColors(), border = rowBorder(), scale = rowScale(), shape = rowShapeC(),
                     onLongClick = { Prefs.remove(ctx, s); refreshSaved() },
                     modifier = if (s == saved.first()) Modifier.focusRequester(firstFocus) else Modifier,
                     leadingContent = { Dot(c) },
@@ -238,7 +239,7 @@ fun ServersScreen(first: Boolean, current: Server?, onUpdate: (Release) -> Unit,
         }
         items(found, key = { "f" + it.url }) { f ->
             val isLocal = f.url.contains("127.0.0.1")
-            ListItem(selected = false, colors = rowColors(), border = rowBorder(), shape = rowShapeC(), onClick = {
+            ListItem(selected = false, colors = rowColors(), border = rowBorder(), scale = rowScale(), shape = rowShapeC(), onClick = {
                     if (f.needAuth) { fillForm(f.url); formMsg = "Сервер просит логин и пароль" to AMBER } else connect(Server(f.url))
                 },
                 leadingContent = { Dot(if (f.needAuth) AMBER else GREEN) },

@@ -62,6 +62,9 @@ sealed interface Screen {
     data class Files(val g: Group, val v: Version) : Screen
     data object Extras : Screen
     data object Downloads : Screen
+    data object Search : Screen
+    data class Title(val film: Film) : Screen
+    data class Releases(val title: String, val film: Film?) : Screen
 }
 
 /** Group keys that have something on disk (finished qBittorrent download or the film / series in Jellyfin). */
@@ -145,6 +148,12 @@ fun App() {
     remember { Prefs.applyExtras(ctx) }
     var extrasRev by remember { mutableIntStateOf(0) }
     var disk by remember { mutableStateOf(DiskInfo()) }
+    val search = remember { SearchState() }
+    val home = remember { HomeData() }
+    val catalogs = remember { mapOf(false to CatalogData(false).also { it.filters = Prefs.filters(ctx, false) },
+        true to CatalogData(true).also { it.filters = Prefs.filters(ctx, true) }) }
+    val titles = remember { mutableMapOf<String, TitleData>() }
+    val releases = remember { mutableMapOf<String, ReleasesData>() }
 
     // Updates: GitHub releases, checked on start at most every 6 h.
     LaunchedEffect(Unit) {
@@ -184,17 +193,52 @@ fun App() {
             delay(15000)
         }
     }
+    // A screen that is shown again gives focus back to what was focused there.
+    fun restore(s: Screen) {
+        home.focus.pending = true
+        catalogs.values.forEach { it.focus.pending = true }
+        when (s) {
+            Screen.Search -> search.focus.pending = true
+            is Screen.Title -> titles[s.film.key]?.focus?.pending = true
+            is Screen.Releases -> releases[s.title]?.focus?.pending = true
+            else -> {}
+        }
+    }
+    fun push(s: Screen) { restore(s); stack = stack + s }
     BackHandler(enabled = stack.size > 1 || section != Section.Home) {
-        if (stack.size > 1) stack = stack.dropLast(1) else { section = Section.Home; lastKey.value = null }
+        if (stack.size > 1) { restore(stack[stack.size - 2]); stack = stack.dropLast(1) }
+        else { restore(Screen.Home); section = Section.Home; lastKey.value = null }
     }
     val openServers = { stack = stack + Screen.Servers() }
     val openExtras = { stack = stack + Screen.Extras }
     val openDownloads = { stack = stack + Screen.Downloads }
 
+    val openSearch = { push(Screen.Search) }
+    val openFilmPage: (Film) -> Unit = { film ->
+        titles.getOrPut(film.key) { TitleData(film) }.focus.pending = true
+        push(Screen.Title(film))
+    }
+    val openGroup: (List<Group>, Int) -> Unit = { list, i -> lastKey.value = list[i].key; push(Screen.Details(list, i)) }
+    val played: (Group, Version) -> Unit = { g, v -> reload++; push(Screen.Files(g, v)) }
+    val want = Prefs.wantRes(ctx)
+
     // Films and series only in Jellyfin (downloaded elsewhere) join the Films / Series grids too.
     val all = groups?.let { g -> g + disk.shelf.filter { it.key.startsWith("jf:") } }
     CompositionLocalProvider(LocalDisk provides disk.keys) {
     when (val s = stack.last()) {
+        Screen.Search -> SearchScreen(search, all.orEmpty(), openFilmPage, openGroup) { q ->
+            releases[q] = ReleasesData(q, null)
+            push(Screen.Releases(q, null))
+        }
+        is Screen.Title -> key(s.film.key) {
+            val data = titles.getOrPut(s.film.key) { TitleData(s.film) }
+            TitleScreen(data, want, all.orEmpty(), played, allReleases = {
+                val t = data.film.name + (data.season?.let { " · сезон $it" } ?: "")
+                releases[t] = ReleasesData(t, data.film).also { it.list = data.releases(want) }
+                push(Screen.Releases(t, data.film))
+            }, openGroup = { g -> openGroup(listOf(g), 0) }, open = openFilmPage)
+        }
+        is Screen.Releases -> ReleasesScreen(releases.getOrPut(s.title) { ReleasesData(s.title, s.film) }, want, played)
         Screen.Extras -> ExtrasScreen(server) { extrasRev++ }
         Screen.Downloads -> DownloadsScreen(groups.orEmpty()) { g, v -> stack = stack + Screen.Files(g, v) }
         is Screen.Update -> UpdateScreen(s.r)
@@ -207,18 +251,22 @@ fun App() {
         Screen.Home -> when {
             groups == null && error != null -> Offline(server, status, error!!, onRetry = { reload++ }, onServers = openServers)
             groups == null -> Message("Загружаю…")
-            groups!!.isEmpty() -> Offline(server, status, "В TorrServer пока нет торрентов. Добавь их через веб-интерфейс сервера (${server?.url}) или другим клиентом.",
+            groups!!.isEmpty() && !Tmdb.on && !Jk.on -> Offline(server, status, "В TorrServer пока нет торрентов. Добавь их через веб-интерфейс сервера (${server?.url}) или другим клиентом.",
                 onRetry = { reload++ }, onServers = openServers)
             else -> {
                 val openFilm: (List<Group>, Int) -> Unit = { list, i -> lastKey.value = list[i].key; stack = stack + Screen.Details(list, i) }
                 val onUpd: (Release) -> Unit = { r -> stack = stack + Screen.Update(r) }
-                MenuShell(section, { section = it }, server, status, update, openServers, onUpd, openExtras, openDownloads) {
+                MenuShell(section, { section = it }, server, status, update, openServers, onUpd, openExtras, openDownloads, openSearch) {
                     when (section) {
-                        Section.Home -> Home(groups!!, disk.shelf, lastKey, homeNav, server, status,
+                        Section.Home -> if (Tmdb.on) CatalogHome(home, groups!!, disk.shelf,
+                            if (error != null) "Нет связи с TorrServer" else null, update, onUpd, openFilmPage, openGroup)
+                        else Home(groups!!, disk.shelf, lastKey, homeNav, server, status,
                             if (error != null) "Нет связи с сервером — показан сохранённый список" else null, openServers, update, onUpd, openFilm)
-                        Section.Series -> GridScreen("Сериалы", all!!.filter { it.isTv }, lastKey,
+                        Section.Series -> if (Tmdb.on) CatalogScreen(catalogs.getValue(true), all!!, openFilmPage, openGroup)
+                        else GridScreen("Сериалы", all!!.filter { it.isTv }, lastKey,
                             gridStates.getOrPut(Section.Series) { androidx.compose.foundation.lazy.grid.LazyGridState() }, openFilm)
-                        Section.Films -> GridScreen("Фильмы", all!!.filter { !it.isTv }, lastKey,
+                        Section.Films -> if (Tmdb.on) CatalogScreen(catalogs.getValue(false), all!!, openFilmPage, openGroup)
+                        else GridScreen("Фильмы", all!!.filter { !it.isTv }, lastKey,
                             gridStates.getOrPut(Section.Films) { androidx.compose.foundation.lazy.grid.LazyGridState() }, openFilm)
                     }
                 }
@@ -301,13 +349,13 @@ fun Home(groups: List<Group>, onDisk: List<Group>, lastKey: State<String?>, nav:
                 StatusChip(server, status) { onServers() }
             }
             if (banner != null) Text(banner, fontSize = 12.sp, color = Color(0xFFEF5350),
-                modifier = Modifier.align(Alignment.TopStart).padding(start = 72.dp, top = 22.dp))
+                modifier = Modifier.align(Alignment.TopStart).padding(start = RAIL, top = 22.dp))
         }
         LazyColumn(state = nav.col, contentPadding = PaddingValues(bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             itemsIndexed(rows) { ri, (title, list) ->
                 Column {
-                    RowTitle(title, Modifier.padding(start = 72.dp, bottom = 8.dp))
-                    LazyRow(state = nav.row(ri), contentPadding = PaddingValues(start = 72.dp, end = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RowTitle(title, Modifier.padding(start = RAIL, bottom = 8.dp))
+                    LazyRow(state = nav.row(ri), contentPadding = PaddingValues(start = RAIL, end = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         itemsIndexed(list, key = { _, g -> g.key }) { i, g ->
                             val restore = remember { FocusRequester() }
                             val mod = when {
@@ -345,7 +393,7 @@ fun Header(g: Group?) {
         if (g?.backdrop != null) AsyncImage(g.backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.45f))
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, BG))))
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(BG, Color.Transparent, Color.Transparent))))
-        if (g != null) Column(Modifier.align(Alignment.BottomStart).padding(start = 72.dp, end = 300.dp, bottom = 12.dp)) {
+        if (g != null) Column(Modifier.align(Alignment.BottomStart).padding(start = RAIL, end = 300.dp, bottom = 12.dp)) {
             Text(g.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(listOf(g.year, g.rating.let { if (it.isEmpty()) "" else "★ $it" }, versionsLabel(g.versions.size)).filter { it.isNotEmpty() }.joinToString("  ·  "),
                 fontSize = 13.sp, color = Color(0xFFB8C7D9))
@@ -373,7 +421,8 @@ fun Poster(g: Group, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Uni
             glow = CardDefaults.glow(focusedGlow = Glow(AMBER.copy(alpha = 0.35f), 8.dp))) {
             Box(Modifier.fillMaxSize().background(Color(0xFF171D25))) {
                 if (g.poster != null) AsyncImage(g.poster, g.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                else Text(g.name, Modifier.align(Alignment.Center).padding(8.dp), fontSize = 14.sp)
+                else Text(g.name, Modifier.align(Alignment.Center).padding(8.dp), fontSize = 14.sp, lineHeight = 18.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 if (g.key in LocalDisk.current) Text("💾", fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
                     .background(Color(0xCC000000), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
                 if (g.versions.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).background(Color(0xCC000000), androidx.compose.foundation.shape.RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp)) {
@@ -381,7 +430,7 @@ fun Poster(g: Group, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Uni
                 }
             }
         }
-        Text(g.name, fontSize = 11.sp, color = Color(0xFFB8C7D9), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 14.dp))
+        Text(g.name, fontSize = 11.sp, color = Color(0xFFB8C7D9), lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 14.dp))
     }
 }
 
@@ -492,7 +541,7 @@ private fun DetailsPage(list: List<Group>, i: Int, dl: Map<String, Dl>, pick: (V
                         trailingContent = st?.let { d -> { Text(dlLabel(d), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                             color = if (d.done) GREEN else if (d.error) RED else AMBER) } },
                         modifier = if (vi == 0) Modifier.focusRequester(first) else Modifier,
-                        colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
+                        colors = rowColors(), border = rowBorder(), scale = rowScale(), shape = rowShapeC(),
                         headlineContent = { Badges(v.quality.ifEmpty { "—" }) },
                         supportingContent = { Text(if (jfOnly) "Jellyfin · уже на диске" else cleanTitle(v.title), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp, color = DIM) })
                 }
@@ -538,9 +587,12 @@ fun Files(g: Group, v: Version) {
     }
     val fs = files
     // A film with one video file plays straight away.
-    if (fs != null && fs.size == 1 && !autoPlayed) LaunchedEffect(Unit) {
+    // The effect must not depend on [autoPlayed]: leaving composition would cancel it before the player starts.
+    LaunchedEffect(fs) {
+        if (fs == null || fs.size != 1 || autoPlayed) return@LaunchedEffect
         autoPlayed = true
         withContext(Dispatchers.IO) { setViewed(v.hash, fs[0].id) }
+        Prefs.addWatched(ctx, v.hash)
         play(ctx, g, v, fs[0])
     }
     Box(Modifier.fillMaxSize().background(BG)) {
@@ -579,10 +631,11 @@ fun Files(g: Group, v: Version) {
                         val ep = episodeLabel(f.name)
                         ListItem(selected = false, onClick = {
                             viewed = viewed + f.id
+                            Prefs.addWatched(ctx, v.hash)
                             Thread { setViewed(v.hash, f.id) }.start()
                             scope.launch { play(ctx, g, v, f) }
                         }, modifier = if (i == next) Modifier.focusRequester(fr) else Modifier,
-                            colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
+                            colors = rowColors(), border = rowBorder(), scale = rowScale(), shape = rowShapeC(),
                             headlineContent = { Text(ep ?: f.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (seen) DIM else TEXT) },
                             supportingContent = if (ep != null) ({ Text(f.name, fontSize = 10.sp, color = DIM, maxLines = 1, overflow = TextOverflow.Ellipsis) }) else null,
                             leadingContent = {
@@ -638,7 +691,7 @@ fun JfFiles(g: Group, id: String) {
                             val label = listOfNotNull(e.season?.let { "Сезон $it" }, e.number?.let { "Серия $it" }).joinToString(" · ")
                             ListItem(selected = false, onClick = { launchPlayer(ctx, Jf.streamUrl(e.id), g.name, e.name) },
                                 modifier = if (i == next) Modifier.focusRequester(fr) else Modifier,
-                                colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
+                                colors = rowColors(), border = rowBorder(), scale = rowScale(), shape = rowShapeC(),
                                 headlineContent = { Text(label.ifEmpty { e.name }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis, color = if (e.played) DIM else TEXT) },
                                 supportingContent = if (label.isNotEmpty()) ({ Text(e.name, fontSize = 10.sp, color = DIM, maxLines = 1, overflow = TextOverflow.Ellipsis) }) else null,

@@ -1,5 +1,6 @@
 package house.kino
 
+import java.text.Normalizer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -55,7 +56,7 @@ data class Group(
     val isTv: Boolean,
     val versions: List<Version>,
 ) {
-    val latest get() = versions.maxOf { it.time }
+    val latest get() = versions.maxOfOrNull { it.time } ?: 0L
 }
 
 data class VFile(val id: Int, val path: String, val size: Long) {
@@ -72,6 +73,14 @@ private fun post(path: String, body: String, timeout: Int = 20000): String {
 
 private fun get(path: String, timeout: Int = 45000): String = open(path, 5000, timeout).text()
 
+/** Adds a magnet or .torrent link to TorrServer's library and returns its infohash. */
+fun addTorrent(link: String, title: String, film: Film? = null): String {
+    val body = JSONObject().put("action", "add").put("link", link).put("title", title).put("save_to_db", true)
+    if (film != null) body.put("poster", film.poster() ?: "").put("category", if (film.tv) "tv" else "movie").put("data", torrentData(film))
+    return JSONObject(post("/torrents", body.toString(), 60_000)).optString("hash")
+        .ifEmpty { throw Exception("TorrServer не принял раздачу") }
+}
+
 /** Raw torrent list JSON (cached by the caller for offline start). */
 fun loadListJson(): String = post("/torrents", """{"action":"list"}""")
 
@@ -85,7 +94,11 @@ private fun shortName(t: String): String {
 }
 
 /** Lower case, ё→е, punctuation to spaces: "Человек-паук: Новый день" -> "человек паук новый день". */
-fun normName(s: String) = s.lowercase().replace('ё', 'е').replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+// Accents on Latin letters are dropped: trackers write "Eşref" as "Esref". Cyrillic "й" and "ё" stay as they are.
+private val ACCENTS = Regex("""(?<=[a-z])\p{Mn}+""")
+
+fun normName(s: String) = Normalizer.normalize(Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD).replace(ACCENTS, ""), Normalizer.Form.NFC)
+    .replace('ё', 'е').replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
 
 /** All names of a release title: the "A / B / C" part before "(" or "[", up to a bare year; season / episode parts dropped. */
 fun altNames(title: String): Set<String> {
@@ -107,7 +120,7 @@ fun quality(title: String, size: Long): Pair<String, Int> {
         else -> rank += 100
     }
     if ("dolby vision" in t || Regex("""\bdv\b""").containsMatchIn(t)) parts += "DV"
-    else if ("hdr" in t) parts += "HDR"
+    else if (Regex("""\bhdr(10)?(?![a-z])""").containsMatchIn(t)) parts += "HDR"
     when {
         "remux" in t -> { parts += "Remux"; rank += 30 }
         "web-dl" in t || "webdl" in t -> { parts += "WEB-DL"; rank += 20 }

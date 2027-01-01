@@ -34,52 +34,59 @@ enum class Section(val icon: String, val title: String) {
 fun MenuShell(
     section: Section, onSection: (Section) -> Unit,
     server: Server?, status: Probe?, update: Release?,
-    onServers: () -> Unit, onUpdate: (Release) -> Unit, onExtras: () -> Unit, onDownloads: () -> Unit,
+    onServers: () -> Unit, onUpdate: (Release) -> Unit, onExtras: () -> Unit, onDownloads: () -> Unit, onSearch: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val selectedFr = remember { FocusRequester() }
+    // Not the modal drawer: focus search does not find the content covered by it, and ▶ is lost.
     NavigationDrawer(drawerContent = { value ->
         val open = value == DrawerValue.Open
         Column(
             // Entering the menu (◀ from content) lands on the current section, not on the nearest item.
             Modifier.fillMaxHeight().focusProperties { enter = { selectedFr } }.focusGroup().background(
-                if (open) Brush.horizontalGradient(listOf(Color(0xF20B0E13), Color(0xE60B0E13), Color.Transparent))
-                else Brush.horizontalGradient(listOf(Color(0xCC0B0E13), Color.Transparent))
-            ).padding(horizontal = 10.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                if (open) Brush.horizontalGradient(0f to BG, 0.75f to Color(0xF50B0E13), 1f to Color(0xCC0B0E13))
+                else Brush.horizontalGradient(0f to BG, 0.65f to Color(0xE60B0E13), 1f to Color.Transparent)
+            ).padding(horizontal = 10.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (open) Text("TorrShelf", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = AMBER,
-                modifier = Modifier.padding(start = 12.dp, bottom = 12.dp))
-            else Spacer(Modifier.height(36.dp))
+            if (open) Row(Modifier.height(36.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("TorrShelf", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = AMBER)
+                Text("  ${BuildConfig.VERSION_NAME}", fontSize = 10.sp, color = DIM)
+            } else Spacer(Modifier.height(36.dp))
+            if (Jk.on || Tmdb.on) NavigationDrawerItem(selected = false, onClick = onSearch,
+                leadingContent = { MenuIcon { Text("🔎", fontSize = 16.sp) } },
+                colors = drawerColors()) { Text("Поиск", fontSize = 14.sp) }
             Section.entries.forEach { s ->
                 NavigationDrawerItem(selected = s == section, onClick = { onSection(s) },
                     modifier = if (s == section) Modifier.focusRequester(selectedFr) else Modifier,
-                    leadingContent = { Text(s.icon, fontSize = 16.sp) },
+                    leadingContent = { MenuIcon { Text(s.icon, fontSize = 16.sp) } },
                     colors = drawerColors()) { Text(s.title, fontSize = 14.sp) }
             }
             Spacer(Modifier.weight(1f))
             if (update != null) NavigationDrawerItem(selected = false, onClick = { onUpdate(update) },
-                leadingContent = { Text("⬆", fontSize = 16.sp, color = AMBER) },
+                leadingContent = { MenuIcon { Text("⬆", fontSize = 16.sp, color = AMBER) } },
                 supportingContent = { Text("версия ${update.version}", fontSize = 10.sp) },
                 colors = drawerColors()) { Text("Обновление", fontSize = 14.sp) }
             if (Qbt.on) NavigationDrawerItem(selected = false, onClick = onDownloads,
-                leadingContent = { Text("⬇", fontSize = 16.sp, color = AMBER) },
+                leadingContent = { MenuIcon { Text("⬇", fontSize = 16.sp, color = AMBER) } },
                 colors = drawerColors()) { Text("Загрузки", fontSize = 14.sp) }
             NavigationDrawerItem(selected = false, onClick = onExtras,
-                leadingContent = { Text("⚙", fontSize = 16.sp, color = SOFT) },
-                supportingContent = { Text(when { Qbt.on && Jf.on -> "подключены"; Qbt.on -> "Jellyfin не подключён"
-                    Jf.on -> "qBittorrent не подключён"; else -> "не настроено" }, fontSize = 10.sp, maxLines = 1) },
-                colors = drawerColors()) { Text("qBittorrent · Jellyfin", fontSize = 14.sp, maxLines = 1) }
+                leadingContent = { MenuIcon { Text("⚙", fontSize = 16.sp, color = SOFT) } },
+                supportingContent = { Text(listOfNotNull("qBittorrent".takeIf { Qbt.on }, "Jellyfin".takeIf { Jf.on }, "Jackett".takeIf { Jk.on })
+                    .joinToString().ifEmpty { "не настроено" }, fontSize = 10.sp, maxLines = 1) },
+                colors = drawerColors()) { Text("Подключения", fontSize = 14.sp, maxLines = 1) }
             val (txt, c) = if (server == null) "не выбран" to RED else statusText(status)
             NavigationDrawerItem(selected = false, onClick = onServers,
-                leadingContent = { Box(Modifier.size(12.dp).background(c, CircleShape)) },
+                leadingContent = { MenuIcon { Box(Modifier.size(12.dp).background(c, CircleShape)) } },
                 supportingContent = { Text(txt, fontSize = 10.sp, maxLines = 1) },
                 colors = drawerColors()) { Text(server?.label ?: "Сервер", fontSize = 14.sp, maxLines = 1) }
-            if (open) Text("TorrShelf ${BuildConfig.VERSION_NAME}", fontSize = 10.sp, color = DIM,
-                modifier = Modifier.padding(start = 12.dp, top = 8.dp))
         }
     }) { content() }
 }
+
+/** Icons of different widths share one centre line. */
+@Composable
+private fun MenuIcon(content: @Composable () -> Unit) = Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { content() }
 
 @Composable
 private fun drawerColors() = NavigationDrawerItemDefaults.colors(
@@ -93,10 +100,10 @@ private fun drawerColors() = NavigationDrawerItemDefaults.colors(
 fun GridScreen(title: String, list: List<Group>, lastKey: State<String?>, state: androidx.compose.foundation.lazy.grid.LazyGridState,
                open: (List<Group>, Int) -> Unit) {
     val first = remember { FocusRequester() }
-    Column(Modifier.fillMaxSize().background(BG).padding(start = 72.dp, top = 24.dp)) {
+    Column(Modifier.fillMaxSize().background(BG).padding(start = RAIL, top = 24.dp)) {
         RowTitle("$title · ${list.size}", Modifier.padding(bottom = 12.dp))
-        LazyVerticalGrid(state = state, columns = GridCells.Adaptive(108.dp), contentPadding = PaddingValues(top = 10.dp, end = 40.dp, bottom = 40.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        LazyVerticalGrid(state = state, columns = GridCells.FixedSize(108.dp), contentPadding = PaddingValues(top = 10.dp, end = 40.dp, bottom = 40.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             itemsIndexed(list, key = { _, g -> g.key }) { i, g ->
                 val restore = remember { FocusRequester() }
                 val mod = when {

@@ -134,7 +134,7 @@ fun DiskDialog(g: Group, dl: Map<String, Dl>, onChanged: () -> Unit, open: (Vers
                         val st = dl[ver.hash.lowercase()]
                         ListItem(selected = false, onClick = { step = ver },
                             modifier = if (ver == g.versions.first()) Modifier.focusRequester(fr) else Modifier,
-                            colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
+                            colors = rowColors(), border = rowBorder(), scale = rowScale(), shape = rowShapeC(),
                             headlineContent = { Badges(ver.quality.ifEmpty { "—" }) },
                             supportingContent = { Text(cleanTitle(ver.title), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp, color = DIM) },
                             trailingContent = st?.let { d -> { Text(dlLabel(d), fontSize = 12.sp, color = dlColor(d), fontWeight = FontWeight.SemiBold) } })
@@ -307,7 +307,7 @@ fun DownloadsScreen(groups: List<Group>, open: (Group, Version) -> Unit) {
 
     val first = remember { FocusRequester() }
     Box(Modifier.fillMaxSize().background(BG)) {
-    Column(Modifier.fillMaxSize().padding(start = 72.dp, end = 48.dp, top = 28.dp)) {
+    Column(Modifier.fillMaxSize().padding(start = 48.dp, end = 48.dp, top = 28.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Загрузки", fontSize = 26.sp, fontWeight = FontWeight.Bold)
             val l = list.orEmpty()
@@ -328,7 +328,7 @@ fun DownloadsScreen(groups: List<Group>, open: (Group, Version) -> Unit) {
                     val m = byHash[t.hash]
                     ListItem(selected = false, onClick = { sel = t },
                         modifier = if (t == list!!.first()) Modifier.focusRequester(first) else Modifier,
-                        colors = rowColors(), border = rowBorder(), shape = rowShapeC(),
+                        colors = rowColors(), border = rowBorder(), scale = rowScale(), shape = rowShapeC(),
                         leadingContent = {
                             Box(Modifier.width(36.dp).aspectRatio(2f / 3f).background(Color(0xFF171D25), RoundedCornerShape(5.dp))) {
                                 m?.first?.poster?.let { AsyncImage(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(5.dp))) }

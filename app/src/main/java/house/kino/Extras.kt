@@ -152,6 +152,44 @@ fun ExtrasScreen(server: Server?, onChanged: () -> Unit) {
         }
     }
 
+    // Jackett
+    val k0 = remember { Prefs.jk(ctx) }
+    var kConf by remember { mutableStateOf(k0) }
+    var kHost by remember { mutableStateOf(k0?.url?.let(::hostOf) ?: guessHost) }
+    var kPort by remember { mutableStateOf(k0?.url?.let { portOf(it, 9117) } ?: "9117") }
+    var kKey by remember { mutableStateOf(k0?.key ?: "") }
+    var kMsg by remember { mutableStateOf<Pair<String, Color>?>(null) }
+
+    fun kConnect() {
+        val url = urlOf(kHost, kPort)
+        if (url == null || kKey.isBlank()) { kMsg = "Допиши адрес, порт и API-ключ" to AMBER; return }
+        val c = JkConf(url, kKey.trim())
+        kMsg = "проверяю…" to DIM
+        scope.launch {
+            // A query that matches nothing is enough to check the address and the key.
+            runCatching { withContext(Dispatchers.IO) { Jk.search("torrshelf-connection-check", c) } }
+                .onSuccess { Prefs.setJk(ctx, c); kConf = c; kMsg = "Подключён. Поиск появился в боковом меню." to GREEN; onChanged() }
+                .onFailure { kMsg = "Не получилось: ${it.message ?: it.javaClass.simpleName}" to RED }
+        }
+    }
+
+    // TMDB catalogue
+    var tKey by remember { mutableStateOf(Prefs.tmdbKey(ctx)) }
+    var tOn by remember { mutableStateOf(Tmdb.on) }
+    var tMsg by remember { mutableStateOf<Pair<String, Color>?>(null) }
+    var want by remember { mutableIntStateOf(Prefs.wantRes(ctx)) }
+
+    fun tConnect() {
+        val k = tKey.trim()
+        if (k.isEmpty()) { tMsg = "Впиши API Key с themoviedb.org" to AMBER; return }
+        tMsg = "проверяю…" to DIM
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { Tmdb.check(k) } }
+                .onSuccess { Prefs.setTmdbKey(ctx, k); tOn = true; tMsg = "Подключён. На главной появились новинки." to GREEN; onChanged() }
+                .onFailure { tMsg = "Не получилось: ${it.message ?: it.javaClass.simpleName}" to RED }
+        }
+    }
+
     LaunchedEffect(Unit) {
         q0?.let { c -> qStatus = withContext(Dispatchers.IO) { probeQbt(c) }; if (qStatus is Probe.Ok) loadCats(c) }
         j0?.let { c -> jStatus = withContext(Dispatchers.IO) { probeJf(c.url) } }
@@ -161,10 +199,39 @@ fun ExtrasScreen(server: Server?, onChanged: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item {
-            Text("qBittorrent и Jellyfin", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text("Подключения", fontSize = 26.sp, fontWeight = FontWeight.Bold)
             Text("Необязательно. qBittorrent скачивает раздачу на диск твоего сервера, Jellyfin даёт смотреть скачанное " +
-                "с диска вместо торрента. Можно подключить что-то одно.", fontSize = 13.sp, color = DIM,
+                "с диска вместо торрента, Jackett добавляет поиск. Можно подключить что-то одно.", fontSize = 13.sp, color = DIM,
                 modifier = Modifier.padding(bottom = 6.dp).widthIn(max = 760.dp))
+        }
+
+        // TMDB
+        item { Section("TMDB · каталог и новинки") }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
+                Field("API Key", tKey, { tKey = it.trim() }, password = true, width = 260)
+                Button(onClick = { tConnect() }) { Text("Подключить") }
+                if (tOn) Button(onClick = { Prefs.setTmdbKey(ctx, ""); tKey = ""; tOn = false; tMsg = null; onChanged() }) { Text("Отключить") }
+                Button(onClick = { want = if (want >= 2160) 1080 else 2160; Prefs.setWantRes(ctx, want); onChanged() }) {
+                    Text("Качество: ${if (want >= 2160) "4K HDR" else "1080p"}")
+                }
+            }
+            tMsg?.let { (t, c) -> Text(t, color = c, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+            Text("Данные и постеры: TMDB. Приложение использует API TMDB, но не одобрено и не сертифицировано TMDB.",
+                fontSize = 11.sp, color = DIM, modifier = Modifier.padding(top = 6.dp))
+        }
+
+        // Jackett
+        item { Section("Jackett · поиск") }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
+                Field("Адрес", kHost, { kHost = it.trim() }, ip = true, width = 200)
+                Field("Порт", kPort, { v -> kPort = v.filter { it.isDigit() }.take(5) }, number = true, width = 90)
+                Field("API-ключ", kKey, { kKey = it.trim() }, password = true, width = 260)
+                Button(onClick = { kConnect() }) { Text("Подключить") }
+                if (kConf != null) Button(onClick = { Prefs.setJk(ctx, null); kConf = null; kMsg = null; onChanged() }) { Text("Отключить") }
+            }
+            kMsg?.let { (t, c) -> Text(t, color = c, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
         }
 
         // qBittorrent
